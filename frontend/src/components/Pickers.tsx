@@ -1,0 +1,68 @@
+import type { ReactNode } from 'react'
+import { Check, ChevronDown } from 'lucide-react'
+import { Button, FieldError, Label, ListBox, ListBoxItem, Popover, Select, SelectValue } from 'react-aria-components'
+import './pickers.css'
+
+export type Choice = { value: string | number; label: string }
+
+export type PickerFieldProps = {
+  label?: ReactNode
+  'aria-label'?: string
+  name?: string
+  required?: boolean
+  disabled?: boolean
+  className?: string
+}
+
+export function Dropdown({
+  label, 'aria-label': ariaLabel, name, className = '', options, value, defaultValue, onChange,
+  required, disabled, placeholder = 'Select an option',
+}: PickerFieldProps & {
+  options: readonly Choice[]
+  value?: string | number
+  defaultValue?: string | number
+  onChange?: (value: string) => void
+  placeholder?: string
+}) {
+  return (
+    <Select aria-label={ariaLabel} className={`picker-field picker-select ${className}`} name={name}
+      isRequired={required} isDisabled={disabled} placeholder={placeholder}
+      value={value === undefined ? undefined : options.some(option => String(option.value) === String(value)) ? String(value) : null}
+      defaultValue={defaultValue === undefined ? undefined : String(defaultValue)}
+      onChange={key => onChange?.(key === null ? '' : String(key))}>
+      <DropdownContent label={label} options={options} />
+    </Select>
+  )
+}
+
+export function MultiDropdown({ label, name, options, defaultValue, required, disabled, placeholder = 'Select one or more' }: {
+  label: string; name: string; options: readonly Choice[]; defaultValue: readonly (string | number)[];
+  required?: boolean; disabled?: boolean; placeholder?: string
+}) {
+  return (
+    <Select selectionMode="multiple" className="picker-field picker-select" name={name}
+      defaultValue={defaultValue.map(String)} isRequired={required} isDisabled={disabled} placeholder={placeholder}>
+      <DropdownContent label={label} options={options} />
+    </Select>
+  )
+}
+
+function DropdownContent({ label, options }: { label?: ReactNode; options: readonly Choice[] }) {
+  return (
+    <>
+      {label && <Label className="picker-label">{label}</Label>}
+      <Button className="picker-control picker-select-button">
+        <SelectValue className="picker-selection" />
+        <ChevronDown size={16} aria-hidden="true" />
+      </Button>
+      <Popover className="picker-popover picker-options" placement="bottom start">
+        <ListBox className="picker-list" items={options.map(option => ({ ...option, id: String(option.value) }))}>
+          {option => <ListBoxItem className="picker-option" textValue={option.label}>
+            {({ isSelected }) => <><span>{option.label}</span>{isSelected && <Check size={15} aria-hidden="true" />}</>}
+          </ListBoxItem>}
+        </ListBox>
+      </Popover>
+      <FieldError className="picker-error" />
+    </>
+  )
+}

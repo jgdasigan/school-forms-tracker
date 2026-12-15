@@ -1,0 +1,252 @@
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { BookOpen, Check, ClipboardList, Clock3, Pencil, Plus, X } from 'lucide-react'
+import { api } from './api'
+import { CalendarAttachment } from './CalendarAttachment'
+import type { TaskStatus } from './TaskBoard'
+
+type Lesson = {
+  assignments: string[]
+  title: string
+  description: string
+  attachment_name: string | null
+  attachment_type: string | null
+  attachment_size?: number | null
+}
+
+type Section = 'assignments' | 'lesson'
+type EditMode = { section: Section; action: 'add' | 'edit' }
+const statusLabels: Record<TaskStatus, string> = {
+  not_started: 'Pending', in_progress: 'In progress', in_review: 'In review', completed: 'Completed',
+}
+
+function DetailsSection({ label, icon, children }: {
+  label: string; icon: ReactNode; children: ReactNode
+}) {
+  return (
+    <section className="calendar-details-section" aria-label={label}>
+      <header className="calendar-section-head">
+        <span className="calendar-section-icon" aria-hidden="true">{icon}</span>
+        <h4>{label}</h4>
+      </header>
+      {children}
+    </section>
+  )
+}
+
+function message(error: unknown) {
+  return error instanceof Error ? error.message : 'Something went wrong. Please try again.'
+}
+
+export function CalendarDetails({ title, subtitle, classDetails, description, path, onClose, onEdit, complete }: {
+  title: string
+  subtitle: string
+  classDetails?: string
+  description?: string
+  path: string
+  onClose: () => void
+  onEdit: () => void
+  complete?: { done: boolean; status: TaskStatus; busy: boolean; error: string; toggle: () => void }
+}) {
+  const [lesson, setLesson] = useState<Lesson>()
+  const [editing, setEditing] = useState<EditMode | null>(null)
+  const [attempt, setAttempt] = useState(0)
+  const [loadError, setLoadError] = useState('')
+  const [actionError, setActionError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [remove, setRemove] = useState(false)
+  const close = useRef<HTMLButtonElement>(null)
+  const lessonEdit = useRef<HTMLButtonElement>(null)
+  const returnFocus = useRef<HTMLButtonElement>(null)
+
+  useEffect(() => { close.current?.focus({ preventScroll: true }) }, [])
+
+  useEffect(() => {
+    if (editing || !returnFocus.current) return
+    const trigger = returnFocus.current
+    const available = trigger.isConnected && !trigger.disabled
+    const fallback = trigger.closest('.calendar-section-actions')?.querySelector<HTMLButtonElement>('button:not(:disabled)')
+    const target = available ? trigger : fallback ?? close.current
+    target?.focus({ preventScroll: true })
+    returnFocus.current = null
+  }, [editing])
+
+  useEffect(() => {
+    const request = new AbortController()
+    void api<Lesson>(path, { signal: request.signal }).then(result => {
+      if (!request.signal.aborted) setLesson(result)
+    }).catch(error => { if (!request.signal.aborted) setLoadError(message(error)) })
+    return () => request.abort()
+  }, [path, attempt])
+
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (busy || !lesson || !editing) return
+    setActionError('')
+    const fields = new FormData(event.currentTarget)
+    const text = (name: string) => String(fields.get(name) ?? '').trim()
+    const lines = text('assignments').split(/\r?\n/).map(line => line.trim()).filter(Boolean)
+    const assignments = editing.section !== 'assignments' ? lesson.assignments
+      : editing.action === 'add' ? [...lesson.assignments, ...lines] : lines
+    const file = fields.get('attachment')
+    if (editing.section === 'assignments' && editing.action === 'add' && !lines.length) {
+      setActionError('Enter at least one assignment.')
+      return
+    }
+    if (assignments.length > 30 || assignments.some(line => line.length > 300)) {
+      setActionError('Enter up to 30 assignments, with no more than 300 characters on each line.')
+      return
+    }
+    if (file instanceof File && file.size > 10 * 1024 * 1024) {
+      setActionError('Lesson plan files must be 10 MB or smaller.')
+      return
+    }
+    const payload = new FormData()
+    payload.set('details', JSON.stringify({
+      assignments,
+      title: editing.section === 'lesson' ? text('title') : lesson.title,
+      description: editing.section === 'lesson' ? text('description') : lesson.description,
+      remove_attachment: editing.section === 'lesson' && remove && !(file instanceof File && file.name),
+    }))
+    if (file instanceof File && file.name) payload.set('file', file)
+    setBusy(true)
+    try {
+      setLesson(await api<Lesson>(path, { method: 'PUT', body: payload }))
+      setEditing(null)
+    } catch (error) {
+      setActionError(message(error))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const mime = lesson?.attachment_type
+  const name = lesson?.attachment_name
+  const attachmentPath = path.replace(/(\?|$)/, '/attachment$1')
+  const hasPlan = Boolean(lesson?.title || lesson?.description || name)
+
+  function sectionActions(section: Section, empty: boolean, addDisabled: boolean, emptyText: string) {
+    function open(action: EditMode['action'], trigger: HTMLButtonElement) {
+      returnFocus.current = trigger
+      setRemove(false)
+      setActionError('')
+      setEditing({ section, action })
+    }
+
+    return (
+      <footer className="calendar-section-footer" hidden={editing?.section === section}>
+        {empty && <p>{emptyText}</p>}
+        <div className="calendar-section-actions">
+          <button type="button" className="calendar-detail-action" disabled={empty || !!editing} ref={section === 'lesson' ? lessonEdit : undefined}
+            aria-label={section === 'assignments' ? 'Edit assignments' : 'Edit lesson plan'}
+            onClick={event => open('edit', event.currentTarget)}>Edit</button>
+          <button type="button" className="calendar-detail-action calendar-add-action" disabled={addDisabled || !!editing}
+            aria-label={section === 'assignments' ? 'Add assignments' : hasPlan ? 'Add lesson attachment' : 'Add lesson plan'}
+            onClick={event => open('add', event.currentTarget)}>Add <Plus size={14} aria-hidden="true" /></button>
+        </div>
+      </footer>
+    )
+  }
+
+  function sectionEditor(section: Section) {
+    if (!lesson || editing?.section !== section) return null
+    const adding = editing.action === 'add'
+    return (
+      <form className="planner-form calendar-detail-form" onSubmit={save}>
+        <fieldset className="planner-form-fields" disabled={busy}>
+          {section === 'assignments' ? (
+            <label>{adding ? 'New assignments' : 'Tasks & assignments'}
+              <textarea name="assignments" rows={4} autoFocus required={adding}
+                defaultValue={adding ? '' : lesson.assignments.join('\n')} placeholder="Enter one task or assignment per line" />
+            </label>
+          ) : <>
+            <label>Lesson plan title<input name="title" defaultValue={lesson.title} maxLength={120} autoFocus={!adding || !hasPlan} /></label>
+            <label>Lesson plan description<textarea name="description" rows={4} defaultValue={lesson.description} maxLength={4000} /></label>
+            <label>{name ? 'Replace attachment' : 'Attach lesson plan'}<input name="attachment" type="file" accept=".pdf,.png,.jpg,.jpeg,.docx"
+              autoFocus={adding && hasPlan} required={adding && hasPlan} />
+              <small>Up to 10 MB. PDF and images can be previewed; Word files can be downloaded.</small>
+            </label>
+            {name && <label className="planner-check-label"><input type="checkbox" checked={remove} onChange={event => setRemove(event.target.checked)} /> Remove {name}</label>}
+          </>}
+        </fieldset>
+        {actionError && <p className="planner-error" role="alert">{actionError}</p>}
+        <div className="planner-form-actions">
+          <button type="button" className="planner-button" disabled={busy} onClick={() => { setEditing(null); setActionError('') }}>Cancel</button>
+          <button type="submit" className="planner-button planner-primary" disabled={busy} aria-busy={busy}>
+            {busy ? 'Saving…' : section === 'assignments' ? 'Save assignments' : 'Save lesson plan'}
+          </button>
+        </div>
+      </form>
+    )
+  }
+
+  return (
+    <aside className="planner-panel calendar-details" aria-label="Calendar entry details"
+      onKeyDown={event => {
+        if (event.key !== 'Escape' || busy) return
+        if (event.target instanceof Element && event.target.closest('dialog[open]')) return
+        event.stopPropagation()
+        onClose()
+      }}>
+      <header className="calendar-details-head">
+        <div className="calendar-details-heading">
+          <div className="calendar-details-title">
+            <h3>{title}</h3>
+            {classDetails && <button type="button" className="calendar-class-edit" disabled={busy} onClick={onEdit}
+              aria-label="Edit recurring class" title="Edit recurring class">
+              <Pencil size={13} strokeWidth={1.6} aria-hidden="true" />
+            </button>}
+          </div>
+          <p>{subtitle}</p>
+          {classDetails && <p>{classDetails}</p>}
+        </div>
+        <button ref={close} className="planner-icon" type="button" aria-label="Close entry details" disabled={busy} onClick={onClose}><X size={19} /></button>
+      </header>
+      <div className="calendar-details-body">
+        {!classDetails && <div className="calendar-entry-actions">
+          {complete && <span className="calendar-entry-status" data-status={complete.status}>
+            {complete.done ? <Check size={15} aria-hidden="true" /> : <Clock3 size={15} aria-hidden="true" />}
+            {statusLabels[complete.status]}
+          </span>}
+          <div className="planner-controls">
+            <button type="button" className="calendar-detail-action" disabled={busy} onClick={onEdit} aria-label="Edit entry">
+              <Pencil size={14} aria-hidden="true" /> Edit
+            </button>
+            {complete && <button type="button" className="calendar-detail-action" disabled={busy || complete.busy} onClick={complete.toggle}>
+              <Check size={15} aria-hidden="true" /> {complete.done ? 'Reopen' : 'Complete'}
+            </button>}
+          </div>
+        </div>}
+        {description && <p className="calendar-task-note">{description}</p>}
+        {complete?.error && <p className="planner-error" role="alert">{complete.error}</p>}
+        {loadError && <div className="planner-error" role="alert">{loadError}
+          <button type="button" className="planner-text-button" onClick={() => { setLoadError(''); setAttempt(current => current + 1) }}>Try again</button>
+        </div>}
+        {!lesson && !loadError && <p className="planner-empty" role="status">Loading entry details…</p>}
+        {lesson && <>
+          <DetailsSection label="Tasks & assignments"  icon={<ClipboardList size={19} />}>
+            {editing?.section !== 'assignments' && lesson.assignments.length > 0 &&
+              <ul className="calendar-assignments">{lesson.assignments.map((task, index) => <li key={index}>{task}</li>)}</ul>}
+            {sectionActions('assignments', !lesson.assignments.length, lesson.assignments.length >= 30, 'No assignments added yet.')}
+            {sectionEditor('assignments')}
+          </DetailsSection>
+          <DetailsSection label="Lesson plan" icon={<BookOpen size={19} />}>
+            {editing?.section !== 'lesson' && <>
+              {lesson.title && <strong>{lesson.title}</strong>}
+              {lesson.description && <p className="lesson-description">{lesson.description}</p>}
+              {name && mime && <CalendarAttachment path={attachmentPath} name={name} mime={mime} size={lesson.attachment_size}
+                disabled={!!editing} onModify={shouldRemove => {
+                  returnFocus.current = lessonEdit.current
+                  setRemove(shouldRemove)
+                  setActionError('')
+                  setEditing({ section: 'lesson', action: 'edit' })
+                }} />}
+            </>}
+            {sectionActions('lesson', !hasPlan, Boolean(name), 'No lesson plan added yet.')}
+            {sectionEditor('lesson')}
+            {!editing && actionError && <p className="planner-error" role="alert">{actionError}</p>}
+          </DetailsSection>
+        </>}
+      </div>
+    </aside>
+  )
+}

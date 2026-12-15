@@ -1,0 +1,154 @@
+:is(input:not([type="checkbox"], [type="radio"]), select, textarea):focus {
+  border-color: var(--focus-border);
+}
+
+:is(input:not([type="checkbox"], [type="radio"]), select, textarea):user-invalid {
+  border-color: var(--error);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root {
+    --motion-quick: 140ms;
+    --motion-enter: 210ms;
+    --motion-ease: cubic-bezier(.2, .75, .3, 1);
+  }
+
+  :is(button, .button, .quick-tile, .workspace-sidebar nav a, .account-menu summary) {
+    transition: background-color var(--motion-quick), border-color var(--motion-quick),
+      color var(--motion-quick), box-shadow var(--motion-quick),
+      scale var(--motion-quick) var(--motion-ease), translate var(--motion-quick) var(--motion-ease);
+  }
+
+  :is(button, .button, .quick-tile, .account-menu summary):not(:disabled):active {
+    scale: .975;
+    translate: 0 0;
+  }
+
+  :is(input, select, textarea) {
+    transition: background-color var(--motion-quick), border-color var(--motion-quick),
+      color var(--motion-quick), box-shadow var(--motion-quick);
+  }
+
+  .account-menu summary > svg {
+    transition: rotate var(--motion-quick) var(--motion-ease);
+  }
+
+  .account-menu[open] summary > svg {
+    rotate: 180deg;
+  }
+
+  :is(.entry-main, .account-popover, .receipt, .rr-detail, .planner-delete-confirm),
+  :is(.notice, .rr-notice, .planner-error)[role],
+  .rr-disclosure[open] > :not(summary) {
+    animation: rapid-reveal var(--motion-enter) var(--motion-ease) backwards;
+  }
+
+  @supports (view-transition-name: rapid-workspace) {
+    :root:has(.workspace-view) { view-transition-name: none; }
+    .workspace-view { view-transition-name: rapid-workspace; }
+    ::view-transition { pointer-events: none; }
+
+    /* No size morph: long pages and short pages keep their own layout. */
+    ::view-transition-group(rapid-workspace) { animation: none; }
+    ::view-transition-old(rapid-workspace) {
+      animation: rapid-fade-out var(--motion-enter) var(--motion-ease) both;
+    }
+    ::view-transition-new(rapid-workspace) {
+      animation: rapid-workspace-enter var(--motion-enter) var(--motion-ease) both;
+    }
+  }
+
+  @supports not (view-transition-name: rapid-workspace) {
+    .workspace-view { animation: rapid-workspace-fallback var(--motion-enter) var(--motion-ease) backwards; }
+  }
+
+  .modal[open] {
+    animation: rapid-dialog-enter var(--motion-enter) var(--motion-ease) backwards;
+  }
+
+  .modal[open]::backdrop,
+  .workspace-scrim {
+    animation: rapid-fade-in var(--motion-enter) ease-out backwards;
+  }
+
+  .modal[open][data-closing] {
+    animation: rapid-dialog-exit var(--motion-quick) ease-in forwards;
+  }
+
+  .modal[open][data-closing]::backdrop {
+    animation: rapid-fade-out var(--motion-quick) ease-in forwards;
+  }
+
+  .workspace-sidebar.sidebar-open {
+    animation: rapid-sidebar-enter var(--motion-enter) var(--motion-ease) backwards;
+  }
+
+  .planner-task-check[aria-checked="true"] > svg {
+    animation: rapid-check-in var(--motion-quick) var(--motion-ease) backwards;
+  }
+
+  button[aria-busy="true"]::before {
+    content: "";
+    flex: none;
+    inline-size: .85em;
+    block-size: .85em;
+    border: 2px solid currentColor;
+    border-inline-end-color: transparent;
+    border-radius: 50%;
+    animation: rapid-spin 650ms linear infinite;
+  }
+
+  button[aria-busy="true"] > svg {
+    display: none;
+  }
+
+  @media (hover: hover) {
+    :is(.button, .icon-button, .rr-button, .rr-setup-tile, .planner-button, .quick-tile):not(:disabled):hover:not(:active) {
+      translate: 0 -2px;
+    }
+
+    .quick-tile:hover {
+      box-shadow: 0 8px 24px color-mix(in srgb, var(--accent) 16%, transparent);
+    }
+  }
+}
+
+@keyframes rapid-fade-in {
+  from { opacity: 0; }
+}
+
+@keyframes rapid-fade-out {
+  to { opacity: 0; }
+}
+
+@keyframes rapid-workspace-enter {
+  from { opacity: 0; translate: 0 4px; }
+}
+
+@keyframes rapid-workspace-fallback {
+  from { opacity: .8; translate: 0 4px; }
+}
+
+@keyframes rapid-reveal {
+  from { opacity: 0; translate: 0 5px; }
+}
+
+@keyframes rapid-dialog-enter {
+  from { opacity: 0; translate: 0 8px; scale: .98; }
+}
+
+@keyframes rapid-dialog-exit {
+  to { opacity: 0; translate: 0 5px; scale: .98; }
+}
+
+@keyframes rapid-sidebar-enter {
+  from { translate: -100% 0; }
+}
+
+@keyframes rapid-check-in {
+  from { opacity: 0; scale: .6; }
+}
+
+@keyframes rapid-spin {
+  to { rotate: 1turn; }
+}
