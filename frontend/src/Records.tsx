@@ -5,7 +5,7 @@ import {
   LockKeyhole, Pencil, Plus, Search, Settings2, Upload, UserRoundPlus, UsersRound, X,
 } from 'lucide-react'
 import { ApiError, api, apiBlob, download, staffRoleLabels, type User } from './api'
-import { FilePreviewModal } from './components/FilePreviewModal'
+import { FilePreview, FilePreviewModal } from './components/FilePreviewModal'
 import { Modal } from './components/Modal'
 import { Dropdown } from './components/Pickers'
 import { sf10ReviewTarget } from './sf10Review'
@@ -465,16 +465,24 @@ function GradeWorkspace({ section, filters, refresh, children }: {
   )
 }
 
-function FormDownloads({ registrar, section, detail, onRecordChange }: { registrar: boolean; onRecordChange?: () => void } & ({ section: Section; detail?: never } | { detail: StudentDetail; section?: never })) {
+type FormSource = { section: Section; detail?: never } | { detail: StudentDetail; section?: never }
+type FormPdf = { blob: Blob; form: FormType; name: string }
+
+async function loadFormPdf(form: FormType, { section, detail }: FormSource): Promise<FormPdf> {
+  const target = section ? `sections/${section.id}` : form === 'sf9' ? detail.id : encodeURIComponent(detail.lrn)
+  const name = `RAPID-${form.toUpperCase()}${section ? `-section-${section.id}` : ''}.pdf`
+  const blob = await apiBlob(`/forms/${form}/${target}`)
+  return { blob, form, name }
+}
+
+function FormDownloads({ registrar, onRecordChange, ...source }: { registrar: boolean; onRecordChange?: () => void } & FormSource) {
   const action = useAction()
   const [sf10Review, setSf10Review] = useState<{ enrollmentId?: number }>()
-  const [preview, setPreview] = useState<{ blob: Blob; name: string; form: FormType }>()
+  const [preview, setPreview] = useState<FormPdf>()
+  const { detail } = source
 
   async function openPdfPreview(form: FormType) {
-    const target = section ? `sections/${section.id}` : form === 'sf9' ? detail.id : encodeURIComponent(detail.lrn)
-    const name = `RAPID-${form.toUpperCase()}${section ? `-section-${section.id}` : ''}.pdf`
-    const blob = await apiBlob(`/forms/${form}/${target}`)
-    setPreview({ blob, form, name })
+    setPreview(await loadFormPdf(form, source))
   }
 
   function previewForm(form: FormType) {
@@ -506,6 +514,99 @@ function FormDownloads({ registrar, section, detail, onRecordChange }: { registr
       openPdfPreview={() => openPdfPreview('sf10')} />}
     {preview && <FilePreviewModal title={`${preview.form.toUpperCase()} preview`} name={preview.name}
       mime="application/pdf" file={preview} onClose={() => setPreview(undefined)} />}
+  </>
+}
+
+function MasterlistFormsDialog({ detail, registrar, onClose, refresh }: {
+  detail: StudentDetail; registrar: boolean; onClose: () => void; refresh: () => void
+}) {
+  const [selected, setSelected] = useState<FormType[]>([])
+  const [activeForm, setActiveForm] = useState<FormType>()
+  const [previews, setPreviews] = useState<Partial<Record<FormType, FormPdf>>>({})
+  const [sf10Review, setSf10Review] = useState<{ enrollmentId?: number }>()
+  const action = useAction()
+  const content = useRef<HTMLDivElement>(null)
+  const previewing = activeForm !== undefined
+  const available = registrar ? formTypes : adviserFormTypes
+  const checked = available.filter(form => selected.includes(form))
+  const preview = activeForm && previews[activeForm]
+
+  useEffect(() => { content.current?.focus({ preventScroll: true }) }, [previewing])
+
+  async function preparePreview(form: FormType) {
+    const pdf = await loadFormPdf(form, { detail })
+    setPreviews(current => ({ ...current, [form]: pdf }))
+  }
+
+  function showPreview(form: FormType) {
+    setActiveForm(form)
+    if (previews[form]) {
+      action.clearNotice()
+      return
+    }
+    void action.run(form, async () => {
+      try {
+        await preparePreview(form)
+      } catch (error) {
+        const review = form === 'sf10' ? sf10ReviewTarget(error, detail.id) : undefined
+        if (!review) throw error
+        setSf10Review(review)
+        return { kind: 'error', message: 'SF10 needs locked final grades before it can be previewed.' }
+      }
+    })
+  }
+
+  return <>
+    <FilePreview name={preview?.name ?? ''} file={preview} mime="application/pdf" loadError={action.notice?.message}>
+      {({ body, footer, printing }) => (
+        <Modal title={activeForm ? `Forms › ${activeForm.toUpperCase()}` : 'Download Forms'} description={previewing ? undefined : detail.full_name}
+          headerContent={activeForm && (
+            <div className="rr-form-preview-nav" ref={content} tabIndex={-1}>
+              <button type="button" className="button text" disabled={Boolean(action.pending) || printing}
+                onClick={() => { action.clearNotice(); setActiveForm(undefined) }}>
+                <ChevronLeft size={16} aria-hidden="true" /> Back to forms
+              </button>
+              {checked.length > 1 && <div className="rr-form-preview-choices" role="group" aria-label="Selected forms">
+                {checked.map(form => (
+                  <button key={form} type="button" className="button text" aria-pressed={form === activeForm}
+                    disabled={Boolean(action.pending) || printing}
+                    onClick={() => { if (form !== activeForm) showPreview(form) }}>{form.toUpperCase()}</button>
+                ))}
+              </div>}
+            </div>
+          )}
+          className={previewing ? 'attachment-preview-modal' : undefined} onClose={onClose} busy={Boolean(action.pending)}
+          footer={previewing ? footer : dismiss => <>
+            <button type="button" className="button secondary" onClick={dismiss}>Cancel</button>
+            <button type="button" className="button primary" disabled={!checked.length}
+              onClick={() => { if (checked[0]) showPreview(checked[0]) }}>Preview {checked.length > 1 ? 'forms' : 'form'}</button>
+          </>}>
+          <div className="rr-form-preview-flow" ref={previewing ? undefined : content} tabIndex={previewing ? undefined : -1}>
+            {activeForm ? <>
+              {body}
+              {action.notice && <div><button type="button" className="button secondary" onClick={() => showPreview(activeForm)}>Try again</button></div>}
+            </> : (
+              <fieldset className="rr-checklist">
+                <legend>Choose forms to preview</legend>
+                {available.map(form => (
+                  <label className="rr-checklist-option" key={form}>
+                    <input type="checkbox" checked={selected.includes(form)}
+                      onChange={({ currentTarget }) => {
+                        const isChecked = currentTarget.checked
+                        setSelected(current => isChecked ? [...current, form] : current.filter(value => value !== form))
+                      }} />
+                    <span><strong>{form.toUpperCase()}</strong><small>{form === 'sf9' ? 'Learner’s report card' : 'Learner’s permanent academic record'}</small></span>
+                  </label>
+                ))}
+              </fieldset>
+            )}
+          </div>
+        </Modal>
+      )}
+    </FilePreview>
+    {sf10Review && <Sf10ReviewDialog enrollmentId={sf10Review.enrollmentId} learnerName={detail.full_name}
+      onClose={() => setSf10Review(undefined)} onRecordChange={() => { setPreviews({}); refresh() }}
+      openPdfPreview={async () => { await preparePreview('sf10'); action.clearNotice() }} />}
   </>
 }
 
@@ -910,6 +1011,7 @@ function SchoolYearAttendance({ detail, showTotals = false }: { detail: StudentD
 }
 
 function MasterlistProfile({ detail, registrar, refresh }: { detail: StudentDetail; registrar: boolean; refresh: () => void }) {
+  const [formsOpen, setFormsOpen] = useState(false)
   const birthDate = detail.student?.birth_date
   const finals = new Map(detail.finals.map(({ subject, grade }) => [subject, grade]))
   const rows = new Map(gradeReview(detail).map(({ subject, recorded }) => [subject, recorded]))
@@ -942,7 +1044,10 @@ function MasterlistProfile({ detail, registrar, refresh }: { detail: StudentDeta
         </section>
       </div>
       <div className="rr-masterlist-footer">
-        <FormDownloads registrar={registrar} detail={detail} onRecordChange={refresh} />
+        <button type="button" className="rr-button rr-button--secondary" aria-haspopup="dialog" onClick={() => setFormsOpen(true)}>
+          <ArrowDownToLine size={16} aria-hidden="true" /> Download Forms
+        </button>
+        {formsOpen && <MasterlistFormsDialog detail={detail} registrar={registrar} refresh={refresh} onClose={() => setFormsOpen(false)} />}
       </div>
     </Panel>
   )
@@ -1729,7 +1834,7 @@ function SetupDialog({ tile: entryTile, registrar, onClose, years, year, section
     file={sf9Preview} onClose={() => setSf9Preview(undefined)} />
 
   return (
-    <Modal title={workbookFollowup ? 'Process workbook data or preview SF9' : tile.title}
+    <Modal title={workbookFollowup ? 'Process workbook data' : tile.title}
       description={workbookFollowup ? 'Choose what to process, or leave all options unchecked to keep only the saved masterlist.' : heading.description}
       onClose={onClose} busy={busy} wide
       footer={dismiss => <>
@@ -1768,9 +1873,9 @@ function SetupDialog({ tile: entryTile, registrar, onClose, years, year, section
           <NoticeBox notice={workbookFollowup.masterlistNotice} />
           {busy || action.notice?.kind === 'error' ? feedback : null}
           <form id={followupFormId} onSubmit={processWorkbook}>
-            <fieldset className="rr-workbook-options" disabled={busy}>
+            <fieldset className="rr-checklist" disabled={busy}>
               <legend>Choose what to process</legend>
-              {workbookFollowup.terms.length > 0 && <label className="rr-workbook-option">
+              {workbookFollowup.terms.length > 0 && <label className="rr-checklist-option">
                 <input type="checkbox" checked={importGrades || gradesSaved}
                   disabled={gradesSaved} onChange={event => setImportGrades(event.target.checked)}
                   aria-labelledby={`${followupFormId}-grades-label`} aria-describedby={`${followupFormId}-grades-detail`} />
@@ -1779,7 +1884,7 @@ function SetupDialog({ tile: entryTile, registrar, onClose, years, year, section
                   <small id={`${followupFormId}-grades-detail`}>{gradesSaved ? 'Grades already saved.' : `Workbook grades found in ${workbookFollowup.terms.map(term => `Term ${term}`).join(', ')}.`}</small>
                 </span>
               </label>}
-              {workbookFollowup.attendanceAvailable && <label className="rr-workbook-option">
+              {workbookFollowup.attendanceAvailable && <label className="rr-checklist-option">
                 <input type="checkbox" checked={importAttendance || attendanceSaved} disabled={attendanceSaved}
                   onChange={event => setImportAttendance(event.target.checked)}
                   aria-labelledby={`${followupFormId}-attendance-label`} aria-describedby={`${followupFormId}-attendance-detail`} />
@@ -1788,7 +1893,7 @@ function SetupDialog({ tile: entryTile, registrar, onClose, years, year, section
                   <small id={`${followupFormId}-attendance-detail`}>{attendanceSaved ? 'Attendance already saved.' : 'Read monthly attendance from ATTENDANCE RECORD SUMMARY.'}</small>
                 </span>
               </label>}
-              <label className="rr-workbook-option">
+              {/* <label className="rr-checklist-option">
                 <input type="checkbox" checked={generateSf9} onChange={event => setGenerateSf9(event.target.checked)}
                   aria-labelledby={`${followupFormId}-sf9-label`} aria-describedby={`${followupFormId}-sf9-detail`} />
                 <span>
@@ -1797,7 +1902,7 @@ function SetupDialog({ tile: entryTile, registrar, onClose, years, year, section
                     ? 'Save the selected data first, then preview the section’s SF9.'
                     : 'Preview the section’s SF9 using the records already saved in RAPID.'}</small>
                 </span>
-              </label>
+              </label> */}
             </fieldset>
           </form>
         </> : <>

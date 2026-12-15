@@ -4,9 +4,10 @@ import { UNSAFE_PortalProvider } from 'react-aria/PortalProvider'
 
 type ModalContent = ReactNode | ((dismiss: () => void) => ReactNode)
 
-export function Modal({ title, description, children, footer, onClose, busy = false, wide = false, className }: {
+export function Modal({ title, description, headerContent, children, footer, onClose, busy = false, wide = false, className }: {
   title: string
   description?: ReactNode
+  headerContent?: ReactNode
   children: ModalContent
   footer?: ModalContent
   onClose: () => void
@@ -48,8 +49,9 @@ export function Modal({ title, description, children, footer, onClose, busy = fa
     <dialog
       ref={ref}
       className={['modal', wide && 'modal--wide', className].filter(Boolean).join(' ')}
-      aria-labelledby={titleId}
-      aria-describedby={description ? descriptionId : undefined}
+      aria-label={headerContent ? title : undefined}
+      aria-labelledby={headerContent ? undefined : titleId}
+      aria-describedby={!headerContent && description ? descriptionId : undefined}
       onCancel={(event) => {
         event.preventDefault()
         dismiss()
@@ -57,8 +59,10 @@ export function Modal({ title, description, children, footer, onClose, busy = fa
     >
       <header className="modal-header">
         <div className="modal-heading">
-          <h2 id={titleId}>{title}</h2>
-          {description && <p id={descriptionId}>{description}</p>}
+          {headerContent ?? <>
+            <h2 id={titleId}>{title}</h2>
+            {description && <p id={descriptionId}>{description}</p>}
+          </>}
         </div>
         <button type="button" className="modal-close" aria-label="Close dialog" disabled={busy} onClick={dismiss}><X size={19} aria-hidden="true" /></button>
       </header>
