@@ -18,7 +18,7 @@ def main() -> None:
             f"RAPID_REGISTRAR_PASSWORD={token_urlsafe(24)}\n"
             'RAPID_REGISTRAR_NAME="Jovelyn Dasigan"\n'
         )
-    print("Created backend/.env with local registrar credentials.")
+    print("Created backend/.env with local administrator credentials.")
 
 
 if __name__ == "__main__":

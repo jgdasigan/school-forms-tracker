@@ -93,18 +93,18 @@ export default function LessonPdfPreview({ file, thumbnail = false, zoom = 100 }
   }
 
   return (
-    <div className="lesson-pdf">
-      {document && document.numPages > 1 && <div className="planner-controls">
-        <button type="button" className="planner-icon" aria-label="Previous PDF page" disabled={page === 1}
+    <div>
+      {document && document.numPages > 1 && <div className="file-preview-pager">
+        <button type="button" className="icon-button" aria-label="Previous PDF page" disabled={page === 1}
           onClick={() => changePage(-1)}><ChevronLeft size={16} /></button>
         <span aria-live="polite">Page {page} of {document.numPages}</span>
-        <button type="button" className="planner-icon" aria-label="Next PDF page" disabled={page === document.numPages}
+        <button type="button" className="icon-button" aria-label="Next PDF page" disabled={page === document.numPages}
           onClick={() => changePage(1)}><ChevronRight size={16} /></button>
       </div>}
       {renderedPage !== page && <p role="status">Rendering PDF page…</p>}
       <div className="attachment-page-viewport" ref={viewportRef} role="region" aria-label="PDF page" tabIndex={0}>
         <div className="attachment-page-surface" style={{ width: `${zoom}%` }}>
-          <canvas ref={canvas} hidden={renderedPage !== page} role="img" aria-label={`Lesson plan PDF, page ${page}`} />
+          <canvas ref={canvas} hidden={renderedPage !== page} role="img" aria-label={`PDF preview, page ${page}`} />
         </div>
       </div>
     </div>

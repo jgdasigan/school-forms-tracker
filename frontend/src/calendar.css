@@ -358,37 +358,6 @@
 }
 .attachment-button:hover:not(:disabled), .attachment-button[data-pressed] { background: var(--planner-wash); }
 .attachment-more { margin-inline-start: auto; }
-.modal.attachment-preview-modal { width: min(58rem, calc(100% - 1.25rem)); }
-.attachment-preview { display: grid; gap: .6rem; }
-.attachment-preview > p:not(.planner-error) { padding: .65rem 0; color: var(--planner-muted); text-align: center; }
-.attachment-zoom { display: flex; justify-content: flex-end; align-items: center; gap: .3rem; }
-.attachment-zoom :is(.button, .icon-button) { min-height: 32px; border-radius: var(--radius-small); }
-.attachment-zoom .icon-button { width: 32px; }
-.attachment-zoom .button { min-width: 3.75rem; font-variant-numeric: tabular-nums; }
-.attachment-page-viewport {
-  max-height: 63dvh;
-  overflow: auto;
-  overscroll-behavior: contain;
-  background: var(--planner-wash);
-  border: 1px solid var(--planner-border);
-  border-radius: var(--radius-small);
-}
-.attachment-page-surface { margin-inline: auto; }
-.attachment-page-surface :is(img, canvas) {
-  display: block;
-  width: 100%;
-  height: auto;
-}
-.attachment-print-frame {
-  position: fixed;
-  inset: 0 auto auto 0;
-  width: 1px;
-  height: 1px;
-  border: 0;
-  opacity: 0;
-  pointer-events: none;
-}
-.lesson-pdf .planner-controls { justify-content: center; margin-bottom: .35rem; }
 .calendar-detail-form { width: 100%; }
 .calendar-detail-form small { color: var(--planner-muted); font-weight: 500; }
 .calendar-color-picker { min-width: 0; padding: 0; margin: 0; border: 0; }

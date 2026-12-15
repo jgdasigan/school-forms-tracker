@@ -1,10 +1,11 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import {
-  ArrowDownToLine, ArrowRight, ArrowUpRight, BookOpen, CalendarDays, CheckCircle2, ChevronRight,
+  ArrowDownToLine, ArrowRight, ArrowUpRight, BookOpen, CalendarDays, CheckCircle2, ChevronLeft, ChevronRight,
   CircleAlert, ClipboardList, FileSpreadsheet, Files, GraduationCap, ListChecks,
-  LockKeyhole, Plus, Search, Settings2, Upload, UsersRound,
+  LockKeyhole, Pencil, Plus, Search, Settings2, Upload, UserRoundPlus, UsersRound, X,
 } from 'lucide-react'
-import { ApiError, api, download, type User } from './api'
+import { ApiError, api, apiBlob, download, staffRoleLabels, type User } from './api'
+import { FilePreviewModal } from './components/FilePreviewModal'
 import { Modal } from './components/Modal'
 import { Dropdown } from './components/Pickers'
 import './records.css'
@@ -18,21 +19,35 @@ type Grade = FinalGrade & { term: number }
 type Attendance = { term: number; school_days: number; days_present: number }
 type MonthlyAttendance = Attendance & { month: number }
 type StudentDetail = Student & {
-  student?: { sex: string | null; birth_date: string | null }
+  student?: { sex: string | null; birth_date: string | null; age?: number | null }
   grades: Grade[]
   attendance: Attendance[]
   monthly_attendance: MonthlyAttendance[]
   finals: FinalGrade[]
+  provisional_finals?: FinalGrade[]
   general_average: number | null
   promotion_eligible: boolean | null
 }
 type GradeDraft = { subject: string; grade: string; fixed?: boolean }
+type GradeImportResult = { students: number; grades: number; attendance: number; monthly_attendance?: number }
 type Notice = { kind: 'success' | 'error'; message: string; details?: string[] }
 type FormType = 'sf9' | 'sf10'
 
 const sectionChoices = (sections: Section[]) => sections.map(({ id, grade_level, name }) => ({ value: id, label: `Grade ${grade_level} – ${name}` }))
+const workbookSectionChoice = { value: 'workbook', label: 'From workbook' }
+
+function SectionPicker({ sections, value, onChange, loading = false, includeWorkbook = false }: {
+  sections: Section[]; value?: string | number; onChange: (value: string) => void; loading?: boolean; includeWorkbook?: boolean
+}) {
+  const choices = sectionChoices(sections)
+  return <Dropdown className="rr-section-picker" label={<><UsersRound size={16} aria-hidden="true" /> Grade level &amp; section</>}
+    value={value ?? ''} disabled={!sections.length} onChange={onChange}
+    placeholder={loading ? 'Loading sections…' : 'No sections available'}
+    options={includeWorkbook ? [...choices, workbookSectionChoice] : choices} />
+}
 
 const terms = [1, 2, 3]
+const birthDateFormat = new Intl.DateTimeFormat('en-PH', { dateStyle: 'long', timeZone: 'UTC' })
 const monthFormat = new Intl.DateTimeFormat('en-PH', { month: 'long', timeZone: 'UTC' })
 const months = Array.from({ length: 12 }, (_, index) => ({
   month: index + 1, name: monthFormat.format(new Date(Date.UTC(2026, index, 1))),
@@ -56,9 +71,13 @@ function errorText(error: unknown) {
 
 function failure(error: unknown): Notice {
   if (error instanceof ApiError && error.detail && typeof error.detail === 'object' && 'errors' in error.detail) {
-    const report = error.detail as { message?: string; error_count?: number; errors: { row: number; field: string; message: string; sheet?: string }[] }
+    const report = error.detail as { message?: string; error_count?: number; errors: { row: number; field: string; message: string; sheet?: string; cell?: string }[] }
     if (Array.isArray(report.errors) && report.errors.every((issue) => issue && typeof issue.row === 'number')) {
-      const details = report.errors.map(({ row, field, message, sheet }) => `${sheet ? `${sheet} · ` : ''}Row ${row} · ${field.replaceAll('_', ' ')}: ${message}`)
+      const details = report.errors.map(({ row, field, message, sheet, cell }) => {
+        const location = cell ? `Cell ${cell}` : `Row ${row}`
+        const label = field === 'lrn' ? 'LRN' : field.replaceAll('_', ' ')
+        return `${sheet ? `${sheet} · ` : ''}${location} · ${label}: ${message}`
+      })
       const unlisted = (report.error_count ?? details.length) - details.length
       if (unlisted > 0) details.push(`${unlisted} additional errors were not listed.`)
       return { kind: 'error', message: report.message ?? 'The workbook could not be imported.', details }
@@ -142,13 +161,17 @@ function RemoteStatus({ busy, error, onRetry }: { busy: boolean; error?: string;
   return busy ? <p className="rr-loading" role="status">Loading…</p> : null
 }
 
-function Panel({ title, description, icon, children }: { title: string; description?: string; icon: ReactNode; children: ReactNode }) {
+function Panel({ title, description, icon, children, hideHeading = false, headingAside, className }: {
+  title: string; description?: string; icon: ReactNode; children: ReactNode; hideHeading?: boolean
+  headingAside?: ReactNode; className?: string
+}) {
   return (
-    <section className="panel rr-panel">
-      <div className="rr-panel-heading">
+    <section className={className ? `panel rr-panel ${className}` : 'panel rr-panel'} aria-label={hideHeading ? title : undefined}>
+      {!hideHeading && <div className="rr-panel-heading">
         <span className="rr-panel-icon">{icon}</span>
-        <div><h2>{title}</h2>{description && <p>{description}</p>}</div>
-      </div>
+        <div className="rr-heading-copy"><h2>{title}</h2>{description && <p>{description}</p>}</div>
+        {headingAside && <div className="rr-heading-aside">{headingAside}</div>}
+      </div>}
       {children}
     </section>
   )
@@ -177,36 +200,99 @@ function UploadButton({ label, busy, onFile }: { label: string; busy: boolean; o
   )
 }
 
+function studentStatusLabel(status?: string | null) {
+  return status == null ? 'Enrolled' : statusNames[status.toLowerCase()] ?? status
+}
+
 function StudentStatus({ student }: { student: Student }) {
   const status = student.status?.toLowerCase()
   return (
     <span className="rr-student-status">
       <span className={`rr-badge ${status === 'retained' || status === 'incomplete' ? 'rr-badge--orange' : ''}`}>
-        {statusNames[status] ?? student.status ?? 'Enrolled'}
+        {studentStatusLabel(student.status)}
       </span>
       {student.locked && <span className="rr-badge rr-badge--neutral"><LockKeyhole size={12} aria-hidden="true" /> Locked</span>}
     </span>
   )
 }
 
-function StudentList({ students, selected, onSelect, promotion }: {
-  students: Student[]; selected?: number; onSelect: (id: number) => void; promotion: boolean
+const studentPageSize = 11
+
+function studentPageTop(viewport: HTMLDivElement, table: HTMLTableElement, page: number) {
+  const row = table.tBodies[0]?.rows[page * studentPageSize]
+  if (!row) return 0
+  return Math.max(0, viewport.scrollTop + row.getBoundingClientRect().top
+    - viewport.getBoundingClientRect().top - (table.tHead?.offsetHeight ?? 0))
+}
+
+function StudentList({ students, selected, onSelect, promotion, paginate }: {
+  students: Student[]; selected?: number; onSelect: (id: number) => void; promotion: boolean; paginate: boolean
 }) {
   const [query, setQuery] = useState('')
+  const [page, setPage] = useState(0)
+  const tableViewport = useRef<HTMLDivElement>(null)
+  const studentTable = useRef<HTMLTableElement>(null)
   const search = query.trim().toLowerCase()
   const filtered = students.filter((student) =>
     student.full_name.toLowerCase().includes(search) || String(student.lrn).includes(search),
   )
+  const pageCount = Math.max(1, Math.ceil(filtered.length / studentPageSize))
+  const currentPage = Math.min(page, pageCount - 1)
+  const offset = currentPage * studentPageSize
+
+  useEffect(() => { tableViewport.current?.scrollTo(0, 0) }, [search])
+
+  useEffect(() => {
+    const viewport = tableViewport.current
+    const table = studentTable.current
+    if (!paginate || !viewport || !table) return
+    function fitPage() {
+      if (!viewport || !table) return
+      const lastRow = table.tBodies[0]?.rows[Math.min(studentPageSize, filtered.length) - 1]
+      if (lastRow) {
+        const height = Math.ceil(lastRow.getBoundingClientRect().bottom - table.getBoundingClientRect().top)
+        viewport.style.setProperty('--rr-student-page-height', `${height}px`)
+      }
+    }
+    fitPage()
+    const observer = new ResizeObserver(fitPage)
+    observer.observe(table)
+    return () => observer.disconnect()
+  }, [paginate, search, filtered.length])
+
+  function syncPage() {
+    const viewport = tableViewport.current
+    const table = studentTable.current
+    if (!viewport || !table) return
+    const { scrollTop, scrollHeight, clientHeight } = viewport
+    if (scrollTop < 1) return setPage(0)
+    if (scrollTop + clientHeight >= scrollHeight - 1) return setPage(pageCount - 1)
+    let active = 0
+    while (active + 1 < pageCount && studentPageTop(viewport, table, active + 1) <= scrollTop + 1) active++
+    setPage(active)
+  }
+
+  function goToPage(next: number) {
+    const viewport = tableViewport.current
+    const table = studentTable.current
+    if (!viewport || !table) return
+    const smooth = !window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    viewport.scrollTo({ top: studentPageTop(viewport, table, next), behavior: smooth ? 'smooth' : 'auto' })
+  }
+
   if (!students.length) return <Empty title="No learners in this section">Upload a masterlist in <a className="rr-inline-link" href="#/setup">School Year &amp; Class Setup</a> to add learners.</Empty>
   return (
     <>
       <label className="rr-search">
         <Search size={17} aria-hidden="true" />
-        <input type="search" aria-label="Search learners by name or LRN" placeholder="Search by name or LRN" value={query} onChange={(event) => setQuery(event.target.value)} />
+        <input type="search" aria-label="Search learners by name or LRN" placeholder="Search by name or LRN" value={query}
+          onChange={(event) => { setQuery(event.target.value); setPage(0) }} />
       </label>
       {filtered.length ? (
-        <div className="rr-table-scroll">
-          <table className="rr-table">
+        <div className={`rr-table-scroll${paginate ? ' rr-paginated-table' : ''}`} ref={paginate ? tableViewport : undefined}
+          role={paginate ? 'region' : undefined} aria-label={paginate ? 'Student table' : undefined}
+          tabIndex={paginate ? 0 : undefined} onScroll={paginate ? syncPage : undefined}>
+          <table className="rr-table" ref={paginate ? studentTable : undefined}>
             <thead><tr><th scope="col">Learner</th><th scope="col">Status</th><th scope="col">Action</th></tr></thead>
             <tbody>{filtered.map((student) => (
                 <tr key={student.id} data-selected={selected === student.id}>
@@ -222,57 +308,97 @@ function StudentList({ students, selected, onSelect, promotion }: {
           </table>
         </div>
       ) : <Empty title="No matching learners">Try another name or LRN.</Empty>}
+      {paginate && pageCount > 1 && <nav className="rr-student-pagination" aria-label="Student table pagination">
+        <span role="status">{offset + 1}–{Math.min(offset + studentPageSize, filtered.length)} of {filtered.length}</span>
+        <div className="rr-page-controls">
+          <button type="button" className="icon-button" aria-label="Previous page" disabled={currentPage === 0}
+            onClick={() => goToPage(currentPage - 1)}><ChevronLeft size={16} aria-hidden="true" /></button>
+          <span>Page {currentPage + 1} of {pageCount}</span>
+          <button type="button" className="icon-button" aria-label="Next page" disabled={currentPage === pageCount - 1}
+            onClick={() => goToPage(currentPage + 1)}><ChevronRight size={16} aria-hidden="true" /></button>
+        </div>
+      </nav>}
     </>
   )
 }
 
-function MasterlistActions({ section, refresh, action }: { section: Section; refresh: () => void; action: SetupAction }) {
-  const path = `/sections/${section.id}`
+type WorkbookFollowup = { file: File; sectionId: number; terms: number[]; masterlistNotice: Notice; gradesSaved?: boolean }
+
+function MasterlistActions({ section, workbookYear, onSection, onGradeTerms, refresh, action }: {
+  section?: Section; workbookYear?: Year; onSection: (id: number) => void
+  onGradeTerms: (workbook: WorkbookFollowup) => void; refresh: () => void; action: SetupAction
+}) {
   const busy = Boolean(action.pending)
+  const sectionPath = section && `/sections/${section.id}`
+  const uploadPath = workbookYear ? `/years/${workbookYear.id}/masterlist` : sectionPath && `${sectionPath}/masterlist`
+  if (!uploadPath) return <button type="button" className="rr-button" disabled><Upload size={16} aria-hidden="true" /> Upload Excel</button>
   return (
     <div className="rr-setup-actions">
-      <button className="rr-button rr-button--secondary" type="button" disabled={busy}
-        onClick={() => void action.run('downloading', () => download(`${path}/masterlist-template`, `RAPID-masterlist-${section.id}.xlsx`))}>
-        <ArrowDownToLine size={16} aria-hidden="true" /> Blank template
-      </button>
-      <button className="rr-button rr-button--secondary" type="button" disabled={busy}
-        onClick={() => void action.run('downloading', () => download(`${path}/masterlist`, `RAPID-masterlist-${section.id}.xlsx`))}>
-        <ArrowDownToLine size={16} aria-hidden="true" /> Download roster
-      </button>
+      {/* {section && !workbookYear && <>
+        <button className="rr-button rr-button--secondary" type="button" disabled={busy}
+          onClick={() => void action.run('downloading', () => download(`${sectionPath}/masterlist-template`, `RAPID-masterlist-${section.id}.xlsx`))}>
+          <ArrowDownToLine size={16} aria-hidden="true" /> Blank template
+        </button>
+        <button className="rr-button rr-button--secondary" type="button" disabled={busy}
+          onClick={() => void action.run('downloading', () => download(`${sectionPath}/masterlist`, `RAPID-masterlist-${section.id}.xlsx`))}>
+          <ArrowDownToLine size={16} aria-hidden="true" /> Download roster
+        </button>
+      </>} */}
       <UploadButton label="Upload Excel" busy={busy} onFile={file => void action.run('importing', async () => {
-        const result = await api<{ created: number; unchanged: number; profiles_updated?: number }>(`${path}/masterlist`, { method: 'POST', body: fileBody(file) })
+        const result = await api<{
+          created: number; unchanged: number; profiles_updated?: number; section?: Section; section_created?: boolean; grade_terms?: number[]
+        }>(`${uploadPath}?detect_grades=true`, { method: 'POST', body: fileBody(file) })
+        if (result.section) onSection(result.section.id)
         refresh()
-        return successful(`Masterlist imported: ${result.created} added, ${result.unchanged} unchanged.${result.profiles_updated ? ` ${result.profiles_updated} learner profiles updated.` : ''}`)
+        const sectionId = result.section?.id ?? section?.id
+        const destination = result.section ? `${result.section_created ? 'Created' : 'Used'} Grade ${result.section.grade_level} · ${result.section.name}. ` : ''
+        const notice = successful(`${destination}Masterlist imported: ${result.created} added, ${result.unchanged} unchanged.${result.profiles_updated ? ` ${result.profiles_updated} learner profiles updated.` : ''}`)
+        if (sectionId !== undefined && result.grade_terms?.length) {
+          onGradeTerms({ file, sectionId, terms: result.grade_terms, masterlistNotice: notice })
+        }
+        return notice
       })} />
     </div>
   )
 }
 
-function GradeImport({ section, term, onTermChange, refresh }: {
-  section: Section; term: number; onTermChange: (term: number) => void; refresh: () => void
+function GradeWorkspace({ section, filters, refresh, children }: {
+  section?: Section; filters: ReactNode; refresh: () => void; children: (term: number) => ReactNode
 }) {
+  const [term, setTerm] = useState(1)
   const action = useAction()
   const busy = Boolean(action.pending)
-  const path = `/sections/${section.id}`
+  const path = section && `/sections/${section.id}`
   return (
-    <Panel title="Grades and attendance upload" description="Upload the ECR workbook for the selected term’s grades, or use the RAPID template for grades and SF2 attendance. Re-upload a corrected workbook to apply revisions." icon={<FileSpreadsheet size={20} aria-hidden="true" />}>
-      <div className="rr-buttons">
-        <Dropdown aria-label="Grading period" value={term} disabled={busy} onChange={value => onTermChange(Number(value))}
+    <>
+      <header className="panel rr-selectors rr-grade-selectors">
+        {filters}
+        <Dropdown className="rr-term-picker" label={<><ClipboardList size={16} aria-hidden="true" /> Term</>}
+          value={term} disabled={!section || busy} onChange={value => setTerm(Number(value))}
           options={terms.map(value => ({ value, label: `Term ${value}` }))} />
-        <button className="rr-button rr-button--secondary" type="button" disabled={busy}
-          onClick={() => void action.run('downloading', () => download(`${path}/grade-template?term=${term}`, `RAPID-grades-${section.id}-term-${term}.xlsx`))}>
-          <ArrowDownToLine size={16} aria-hidden="true" /> Download pre-filled template
-        </button>
-        <UploadButton label="Upload grades and attendance" busy={busy} onFile={file => void action.run('importing', async () => {
-          const result = await api<{ students: number; grades: number; attendance: number; monthly_attendance?: number }>(
-            `${path}/grades/import?term=${term}`, { method: 'POST', body: fileBody(file) },
-          )
-          refresh()
-          return successful(`Term ${term} import saved: ${result.students} learners, ${result.grades} grades, ${result.attendance} term and ${result.monthly_attendance ?? 0} monthly attendance entries.`)
-        })} />
-      </div>
-      <NoticeBox notice={action.notice} />
-    </Panel>
+        {path && <div className="rr-header-tools">
+          <UploadButton label="Upload grades and attendance" busy={busy} onFile={file => void action.run('importing', async () => {
+            const result = await api<GradeImportResult>(
+              `${path}/grades/import?term=${term}`, { method: 'POST', body: fileBody(file) },
+            )
+            refresh()
+            return successful(
+              `Term ${term} saved: ${result.grades} grades and ${result.attendance + (result.monthly_attendance ?? 0)} attendance entries for ${result.students} learners.`,
+            )
+          })} />
+        </div>}
+      </header>
+      {/* {section && <Panel title="Grade template" description="Use the RAPID template for grades and SF2 attendance, or upload an ECR workbook for the selected term. Re-upload a corrected workbook to apply revisions." icon={<FileSpreadsheet size={20} aria-hidden="true" />}>
+        <div className="rr-buttons">
+          <button className="rr-button rr-button--secondary" type="button" disabled={busy}
+            onClick={() => void action.run('downloading', () => download(`${path}/grade-template?term=${term}`, `RAPID-grades-${section.id}-term-${term}.xlsx`))}>
+            <ArrowDownToLine size={16} aria-hidden="true" /> Download pre-filled template
+          </button>
+        </div>
+        <NoticeBox notice={action.notice} />
+      </Panel>} */}
+      {children(term)}
+    </>
   )
 }
 
@@ -318,9 +444,11 @@ function readGrades(drafts: GradeDraft[]) {
   return grades
 }
 
-function GradeFields({ rows, onChange, disabled }: { rows: GradeDraft[]; onChange: (rows: GradeDraft[]) => void; disabled: boolean }) {
+function GradeFields({ rows, onChange, disabled, allowRemove = false, footerAction }: {
+  rows: GradeDraft[]; onChange: (rows: GradeDraft[]) => void; disabled: boolean; allowRemove?: boolean; footerAction?: ReactNode
+}) {
   return (
-    <div className="rr-grades">
+    <div className={`rr-grades${allowRemove ? ' rr-grades--removable' : ''}`}>
       <div className="rr-grade-labels" aria-hidden="true"><span>Subject</span><span>Grade</span></div>
       {rows.map((row, index) => (
         <div className="rr-grade-row" key={index}>
@@ -328,9 +456,18 @@ function GradeFields({ rows, onChange, disabled }: { rows: GradeDraft[]; onChang
             onChange={(event) => onChange(rows.map((item, position) => position === index ? { ...item, subject: event.target.value } : item))} />
           <input aria-label={`Grade for ${row.subject || `subject ${index + 1}`}`} type="number" min="0" max="100" step=".01" inputMode="decimal" placeholder="—" value={row.grade} disabled={disabled}
             onChange={(event) => onChange(rows.map((item, position) => position === index ? { ...item, grade: event.target.value } : item))} />
+          {allowRemove && <button className="rr-button rr-button--text rr-grade-remove" type="button" disabled={disabled}
+            aria-label={`Remove ${row.subject || `subject ${index + 1}`}`}
+            onClick={() => onChange(rows.filter((_, position) => position !== index))}>
+            <X size={15} aria-hidden="true" />
+          </button>}
         </div>
       ))}
-      {!disabled && <button className="rr-button rr-button--text" type="button" onClick={() => onChange([...rows, { subject: '', grade: '' }])}><Plus size={16} aria-hidden="true" /> Add subject</button>}
+      {(!disabled || footerAction) && <div className="rr-grade-actions">
+        <button className="rr-button rr-button--text" type="button" disabled={disabled}
+          onClick={() => onChange([...rows, { subject: '', grade: '' }])}><Plus size={16} aria-hidden="true" /> Add subject</button>
+        {footerAction}
+      </div>}
     </div>
   )
 }
@@ -418,8 +555,8 @@ function LearnerGradeEditor({ detail, term, refresh }: { detail: StudentDetail; 
   const missing = subjects.filter((subject) => !recordedSubjects.has(subject))
   const failing = current.grades.filter(({ grade }) => grade < 75)
   return (
-    <Panel title={detail.full_name} description={`LRN ${detail.lrn} · Term ${term}`} icon={<BookOpen size={20} aria-hidden="true" />}>
-      <StudentStatus student={detail} />
+    <Panel title={detail.full_name} description={`LRN ${detail.lrn} · Term ${term}`} icon={<BookOpen size={20} aria-hidden="true" />}
+      headingAside={<StudentStatus student={detail} />}>
       {detail.locked && <p className="rr-help">This record is locked. Term grades and attendance are read-only.</p>}
       {term < detail.start_term ? <p className="rr-help">This learner joined in Term {detail.start_term}; select that term or a later one to review grades.</p> : <>
         {missing.length > 0 && <p className="rr-flag">Missing term grades: {missing.join(', ')}.</p>}
@@ -432,28 +569,36 @@ function LearnerGradeEditor({ detail, term, refresh }: { detail: StudentDetail; 
 }
 
 function MasterlistProfile({ detail, registrar }: { detail: StudentDetail; registrar: boolean }) {
+  const birthDate = detail.student?.birth_date
   const finals = new Map(detail.finals.map(({ subject, grade }) => [subject, grade]))
   const rows = new Map(gradeReview(detail).map(({ subject, recorded }) => [subject, recorded]))
   for (const subject of finals.keys()) if (!rows.has(subject)) rows.set(subject, new Map())
   const gradeLabel = (grade?: number) => grade == null ? '—' : displayGrade.format(grade)
 
   return (
-    <Panel title={detail.full_name} description={`LRN ${detail.lrn}`} icon={<BookOpen size={20} aria-hidden="true" />}>
-      <StudentStatus student={detail} />
-      {(detail.student?.birth_date || detail.student?.sex) && <dl className="rr-term-summary">
-        {detail.student.birth_date && <div><dt>Birth date</dt><dd>{detail.student.birth_date}</dd></div>}
-        {detail.student.sex && <div><dt>Sex</dt><dd>{detail.student.sex}</dd></div>}
-      </dl>}
-      {rows.size ? <>
-        <div className="rr-table-scroll"><table className="rr-table">
-          <thead><tr><th scope="col">Subject</th>{terms.map(term => <th key={term} scope="col">Term {term}</th>)}<th scope="col">Final</th></tr></thead>
-          <tbody>{[...rows].map(([subject, recorded]) => <tr key={subject}>
-            <th scope="row">{subject}</th>{terms.map(term => <td key={term}>{gradeLabel(recorded.get(term))}</td>)}<td>{gradeLabel(finals.get(subject))}</td>
-          </tr>)}</tbody>
-        </table></div>
-        {detail.general_average != null && <p className="rr-help">General average: <strong>{gradeLabel(detail.general_average)}</strong></p>}
-      </> : <p className="rr-help">No grades are recorded for this school year.</p>}
-      <FormDownloads registrar={registrar} detail={detail} />
+    <Panel title={detail.full_name} description={`LRN ${detail.lrn}`} icon={<BookOpen size={20} aria-hidden="true" />}
+      headingAside={<StudentStatus student={detail} />} className="rr-masterlist-profile">
+      <div className="rr-masterlist-body" role="region" aria-label="Learner details and grades" tabIndex={0}>
+        <dl className="rr-term-summary">
+          <div><dt>Birth date</dt><dd>{birthDate
+            ? <time dateTime={birthDate}>{birthDateFormat.format(new Date(birthDate))}</time>
+            : '—'}</dd></div>
+          <div><dt>Age</dt><dd>{detail.student?.age ?? '—'}</dd></div>
+          <div><dt>Sex</dt><dd>{detail.student?.sex ?? '—'}</dd></div>
+        </dl>
+        {rows.size ? <>
+          <table className="rr-table rr-table--bottom-border">
+            <thead><tr><th scope="col">Subject</th>{terms.map(term => <th key={term} scope="col">Term {term}</th>)}<th scope="col">Final</th></tr></thead>
+            <tbody>{[...rows].map(([subject, recorded]) => <tr key={subject}>
+              <th scope="row">{subject}</th>{terms.map(term => <td key={term}>{gradeLabel(recorded.get(term))}</td>)}<td>{gradeLabel(finals.get(subject))}</td>
+            </tr>)}</tbody>
+          </table>
+          {detail.general_average != null && <p className="rr-help">General average: <strong>{gradeLabel(detail.general_average)}</strong></p>}
+        </> : <p className="rr-help">No grades are recorded for this school year.</p>}
+      </div>
+      <div className="rr-masterlist-footer">
+        <FormDownloads registrar={registrar} detail={detail} />
+      </div>
     </Panel>
   )
 }
@@ -476,15 +621,26 @@ function PromotionReview({ detail, section, year, years, refresh }: {
   detail: StudentDetail; section: Section; year: Year; years: Year[]; refresh: () => void
 }) {
   const action = useAction()
-  const [explicit, setExplicit] = useState(detail.start_term > 1)
-  const [finalGrades, setFinalGrades] = useState(() => gradeDrafts(detail.finals, [...subjects, ...detail.grades.map(({ subject }) => subject)]))
+  const saveAction = useAction()
+  const lockFormId = useId()
+  const lockConfirmationFormId = `${lockFormId}-confirm`
+  const [lockConfirmation, setLockConfirmation] = useState<string>()
+  const [draft, setDraft] = useState<GradeDraft[]>()
+  const [savedFinals, setSavedFinals] = useState<FinalGrade[]>()
   const [confirmedAverage, setConfirmedAverage] = useState('')
   const [confirmedPlacement, setConfirmedPlacement] = useState('')
   const [targetSection, setTargetSection] = useState('')
   const [destinationRevision, setDestinationRevision] = useState(0)
   const review = gradeReview(detail)
-  const hasIncomplete = !review.length || review.some(({ estimated }) => estimated === null)
-  const requiresConfirmed = detail.start_term > 1 || hasIncomplete
+  const provisional = savedFinals ?? detail.provisional_finals ?? []
+  const reviewed = new Map(review.map(row => [row.subject, row]))
+  const overrides = new Map(provisional.map(({ subject, grade }) => [subject, grade]))
+  const visibleSubjects = [...new Set([...reviewed.keys(), ...overrides.keys()])]
+  const finalRows = draft ?? gradeDrafts(provisional, visibleSubjects.length ? visibleSubjects : subjects)
+  const requiresConfirmed = (!review.length && !provisional.length) || review.some(
+    ({ subject, estimated }) => !overrides.has(subject) && (detail.start_term > 1 || estimated === null),
+  )
+  const busy = Boolean(action.pending || saveAction.pending)
   const canPlace = detail.locked && detail.status === 'active' && detail.promotion_eligible !== null
   const completion = canPlace && detail.promotion_eligible && section.grade_level === 10
   const targetGrade = section.grade_level + Number(detail.promotion_eligible === true)
@@ -492,16 +648,41 @@ function PromotionReview({ detail, section, year, years, refresh }: {
   const destination = useRemote<Section[]>(canPlace && !completion && nextYear ? `/sections?year_id=${nextYear.id}` : undefined, destinationRevision)
   const sectionOptions = (destination.data ?? []).filter((entry) => entry.grade_level === targetGrade)
   const selectedTarget = sectionOptions.some((entry) => String(entry.id) === targetSection) ? targetSection : ''
+
+  function toggleFinalEditor() {
+    saveAction.clearNotice()
+    setDraft(draft ? undefined : gradeDrafts(provisional, [...visibleSubjects, ...subjects], true))
+  }
+
+  function saveFinals(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!draft || busy) return
+    void saveAction.run('saving', async () => {
+      const { provisional_finals } = await api<{ provisional_finals: FinalGrade[] }>(
+        `/enrollments/${detail.id}/provisional-finals`, jsonBody('PUT', { grades: readGrades(draft) }),
+      )
+      setSavedFinals(provisional_finals)
+      setDraft(undefined)
+      return successful('Provisional grades saved.')
+    })
+  }
+
+  function requestLock(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (detail.locked || busy || draft || requiresConfirmed) return
+    action.clearNotice()
+    setLockConfirmation('')
+  }
+
   function lockRecord(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (lockConfirmation !== 'confirm' || detail.locked || busy || draft || requiresConfirmed) return
     void action.run('locking', async () => {
-      const grades = explicit ? readGrades(finalGrades) : []
-      if (explicit && !grades.length) throw new Error('Enter at least one final grade before locking.')
       await api(`/enrollments/${detail.id}/lock`, jsonBody('POST', {
-        ...(explicit ? { finals: grades } : {}),
         ...(confirmedAverage !== '' ? { general_average: Number(confirmedAverage) } : {}),
         ...(confirmedPlacement ? { promotion_eligible: confirmedPlacement === 'eligible' } : {}),
       }))
+      setLockConfirmation(undefined)
       refresh()
       return successful('Final grades locked.')
     })
@@ -517,8 +698,9 @@ function PromotionReview({ detail, section, year, years, refresh }: {
     })
   }
   return (
-    <Panel title={detail.full_name} description={`LRN ${detail.lrn} · Grade ${section.grade_level} – ${section.name}`} icon={<ListChecks size={20} aria-hidden="true" />}>
-      <div className="rr-editor-top"><StudentStatus student={detail} /></div>
+    <Panel title={detail.full_name} description={`LRN ${detail.lrn} · Grade ${section.grade_level} – ${section.name}`} icon={<ListChecks size={20} aria-hidden="true" />}
+      headingAside={<StudentStatus student={detail} />} className="rr-promotion-panel">
+      <div className="rr-promotion-body" tabIndex={0} role="region" aria-label="Grade review">
       <div className="rr-term-summary">
         {terms.map((term) => {
           const current = termData(detail, term)
@@ -532,34 +714,66 @@ function PromotionReview({ detail, section, year, years, refresh }: {
           </div>
         })}
       </div>
-      {!detail.locked && review.length > 0 && <div className="rr-table-scroll">
-        <table className="rr-table rr-review-table">
-          <thead><tr><th scope="col">Subject</th>{terms.map((term) => <th scope="col" key={term}>T{term}</th>)}<th scope="col">Provisional final</th></tr></thead>
-          <tbody>{review.map(({ subject, recorded, estimated }) => <tr key={subject}>
-            <th scope="row">{subject}</th>
-            {terms.map((term) => {
-              const grade = recorded.get(term)
-              return <td key={term}>{grade == null ? '—' : grade < 75 ? <span className="rr-flag">{displayGrade.format(grade)}</span> : displayGrade.format(grade)}</td>
-            })}
-            <td>{estimated === null ? <span className="rr-flag">Incomplete</span> : estimated < 75
-              ? <span className="rr-flag">{displayGrade.format(estimated)} · Below 75</span> : displayGrade.format(estimated)}</td>
-          </tr>)}</tbody>
+      {!detail.locked && <form onSubmit={saveFinals}>
+        <table className="rr-table rr-table--bottom-border rr-review-table">
+          <colgroup>
+            <col />
+            {terms.map(term => <col key={term} className="rr-review-term-column" />)}
+            <col className="rr-review-final-column" />
+          </colgroup>
+          <thead><tr><th scope="col">Subject</th>{terms.map((term) => <th scope="col" key={term}>T{term}</th>)}
+            <th scope="col"><div className="rr-final-heading">Provisional final
+              <button type="button" className="rr-final-pen" disabled={busy} aria-pressed={Boolean(draft)}
+                aria-label={draft ? 'Cancel editing provisional grades' : 'Edit provisional grades'} onClick={toggleFinalEditor}>
+                {draft ? <X size={11} aria-hidden="true" /> : <Pencil size={11} aria-hidden="true" />}
+              </button>
+            </div></th>
+          </tr></thead>
+          <tbody>{finalRows.map(({ subject, grade, fixed }, index) => {
+            const row = reviewed.get(subject)
+            const estimate = detail.start_term === 1 ? row?.estimated ?? null : null
+            const shown = overrides.get(subject) ?? estimate
+            return <tr key={draft ? index : subject}>
+              <th scope="row">{draft && !fixed
+                ? <input aria-label={`Subject ${index + 1}`} type="text" placeholder="Subject name" maxLength={100} value={subject}
+                  disabled={busy} onChange={(event) => setDraft(draft.map((item, position) =>
+                    position === index ? { ...item, subject: event.target.value } : item))} />
+                : subject}</th>
+              {terms.map((term) => {
+                const recorded = row?.recorded.get(term)
+                return <td key={term}>{recorded == null ? '—' : recorded < 75
+                  ? <span className="rr-flag">{displayGrade.format(recorded)}</span> : displayGrade.format(recorded)}</td>
+              })}
+              <td>{draft ? <input aria-label={`Provisional final for ${subject || `subject ${index + 1}`}`} type="number" min="0" max="100"
+                step=".01" inputMode="decimal" value={grade} placeholder={estimate == null ? '—' : displayGrade.format(estimate)}
+                disabled={busy} onChange={(event) => setDraft(draft.map((item, position) =>
+                  position === index ? { ...item, grade: event.target.value } : item))} />
+                : shown == null ? <span className="rr-flag">Incomplete</span>
+                  : <span className={shown < 75 ? 'rr-flag' : undefined}>{displayGrade.format(shown)}</span>}</td>
+            </tr>
+          })}</tbody>
+          {(draft || saveAction.notice?.kind === 'success') && <tfoot><tr>
+            <td colSpan={4}>{draft && <button className="rr-button rr-button--text" type="button" disabled={busy}
+              onClick={() => setDraft([...draft, { subject: '', grade: '' }])}><Plus size={14} aria-hidden="true" /> Add subject</button>}</td>
+            <td>{draft ? <button className="rr-inline-link rr-final-save" type="submit" disabled={busy}>
+              {saveAction.pending ? 'Saving…' : 'Save'}
+            </button> : <span className="rr-final-saved" role="status"><CheckCircle2 size={14} aria-hidden="true" /> Saved</span>}</td>
+          </tr></tfoot>}
         </table>
-      </div>}
+        {draft && <p className="rr-help">Leave a field blank to use the calculated grade when one is available.</p>}
+        {saveAction.notice?.kind === 'error' && <NoticeBox notice={saveAction.notice} />}
+      </form>}
       {detail.finals.length > 0 && <div className="rr-finals"><h3>Final grades</h3><dl>
         {detail.finals.map(({ subject, grade }) => <div key={subject}><dt>{subject}</dt><dd>{displayGrade.format(grade)}</dd></div>)}
         {detail.general_average !== null && <div><dt>General average</dt><dd>{displayGrade.format(detail.general_average)}</dd></div>}
         {detail.promotion_eligible !== null && <div><dt>Placement decision</dt><dd>{detail.promotion_eligible ? 'Eligible to advance' : 'Retain at current grade'}</dd></div>}
       </dl></div>}
-      <NoticeBox notice={action.notice} />
+      {lockConfirmation === undefined && <NoticeBox notice={action.notice} />}
       {!detail.locked && (
-        <form className="rr-form" onSubmit={lockRecord}>
-          <p className="rr-help">Review all term entries before locking. Locking makes grades and attendance read-only.</p>
+        <form id={lockFormId} className="rr-form" onSubmit={requestLock}>
           {requiresConfirmed
-            ? <p className="rr-flag rr-help">Confirmed final grades are required because this record does not have three grades per subject.</p>
-            : <p className="rr-help">Without confirmed finals, RAPID averages the three terms. By default, every subject final must be at least 75 to advance.</p>}
-          <label className="rr-checkbox"><input type="checkbox" checked={explicit} onChange={(event) => setExplicit(event.target.checked)} /> Enter final grades manually</label>
-          {explicit && <GradeFields rows={finalGrades} onChange={setFinalGrades} disabled={Boolean(action.pending)} />}
+            ? <p className="rr-flag rr-help">Save a provisional final for subjects without enough term grades before locking.</p>
+            : <p className="rr-help">Locking makes grades and attendance read-only. Do not lock the record if you are not sure about the grades and attendance.</p>}
           <details className="rr-disclosure">
             <summary>Override the calculated average or placement</summary>
             <div className="rr-field-row">
@@ -570,8 +784,40 @@ function PromotionReview({ detail, section, year, years, refresh }: {
               ]} />
             </div>
           </details>
-          <div><button className="rr-button" type="submit" disabled={Boolean(action.pending) || (requiresConfirmed && !explicit)} aria-busy={action.pending === 'locking'}><LockKeyhole size={16} aria-hidden="true" /> {action.pending ? 'Locking…' : 'Lock final grades'}</button></div>
         </form>
+      )}
+      </div>
+      {!detail.locked && <div className="rr-promotion-footer">
+        <button className="rr-button" type="submit" form={lockFormId} disabled={busy || Boolean(draft) || requiresConfirmed}
+          aria-haspopup="dialog">
+          <LockKeyhole size={16} aria-hidden="true" /> Lock final grades
+        </button>
+      </div>}
+      {!detail.locked && lockConfirmation !== undefined && (
+        <Modal title="Lock final grades?"
+          description={
+            <span>
+              This will make grades and attendance read-only for{" "}
+              <strong>{detail.full_name}</strong>.
+            </span>
+          }
+          busy={busy} onClose={() => setLockConfirmation(undefined)}
+          footer={dismiss => <>
+            <button type="button" className="button secondary" onClick={dismiss} disabled={busy}>Cancel</button>
+            <button className="rr-button" type="submit" form={lockConfirmationFormId}
+              disabled={busy || lockConfirmation !== 'confirm'}>
+              {action.pending === 'locking' ? 'Locking…' : 'Lock final grades'}
+            </button>
+          </>}>
+          <form id={lockConfirmationFormId} className="rr-form" onSubmit={lockRecord}>
+            <label>
+              <span>Type <strong>confirm</strong> to continue</span>
+              <input value={lockConfirmation} onChange={(event) => setLockConfirmation(event.target.value)}
+                autoFocus autoComplete="off" autoCapitalize="none" spellCheck={false} disabled={busy} />
+            </label>
+            <NoticeBox notice={action.notice} />
+          </form>
+        </Modal>
       )}
       {canPlace && (
         <form className="rr-form" onSubmit={advance}>
@@ -596,13 +842,12 @@ function PromotionReview({ detail, section, year, years, refresh }: {
 
 const displayGrade = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 })
 
-function SectionWorkspace({ view, section, year, years, registrar, refresh, revision }: {
+function SectionWorkspace({ view, section, year, years, registrar, refresh, revision, roster, paginate, term }: {
   view: Exclude<View, 'setup'>; section: Section; year: Year; years: Year[]; registrar: boolean; refresh: () => void; revision: number
+  roster: ReturnType<typeof useRemote<Student[]>>; paginate: boolean; term: number
 }) {
   const [selected, setSelected] = useState<number>()
-  const [term, setTerm] = useState(1)
   const detailPanel = useRef<HTMLDivElement>(null)
-  const roster = useRemote<Student[]>(`/sections/${section.id}/students`, revision)
   const detail = useRemote<StudentDetail>(selected == null ? undefined : `/enrollments/${selected}`, revision)
   const promotion = view === 'promotion'
   useEffect(() => {
@@ -612,15 +857,17 @@ function SectionWorkspace({ view, section, year, years, registrar, refresh, revi
   }, [selected])
   return (
     <>
-      {view === 'grades' && <GradeImport section={section} term={term} onTermChange={setTerm} refresh={refresh} />}
       {view === 'forms' && <Panel title="Batch PDFs" description="Generate print-ready forms for the selected section." icon={<Files size={20} aria-hidden="true" />}>
         <FormDownloads registrar={registrar} section={section} />
         {registrar && <p className="rr-help">The SF10 batch requires locked history for every learner.</p>}
       </Panel>}
       <div className={`rr-roster-layout${selected != null ? ' rr-roster-layout--selected' : ''}`}>
-        <Panel title={promotion ? 'Learners to review' : view === 'forms' ? 'Individual PDFs' : 'Section learners'} description={`${year.name} · Grade ${section.grade_level} – ${section.name}${roster.data ? ` · ${roster.data.length} learners` : ''}`} icon={<UsersRound size={20} aria-hidden="true" />}>
+        <Panel title={view === 'forms' ? 'Individual PDFs' : 'Learners'} hideHeading={view !== 'forms'}
+          description={`${year.name} · Grade ${section.grade_level} – ${section.name}${roster.data ? ` · ${roster.data.length} learners` : ''}`}
+          icon={<UsersRound size={20} aria-hidden="true" />}>
           <RemoteStatus busy={roster.busy && !roster.data} error={roster.error} onRetry={refresh} />
-          {roster.data && <StudentList students={roster.data} selected={selected} promotion={promotion} onSelect={(id) => setSelected(id === selected ? undefined : id)} />}
+          {roster.data && <StudentList students={roster.data} selected={selected} promotion={promotion} paginate={paginate}
+            onSelect={(id) => setSelected(id === selected ? undefined : id)} />}
         </Panel>
         {selected != null && (
           <div className="rr-detail" ref={detailPanel} tabIndex={-1} role="region" aria-label="Selected learner record">
@@ -646,8 +893,8 @@ function SetupSection({ title, children }: { title: string; children: ReactNode 
   return <section className="rr-setup-section"><h3>{title}</h3>{children}</section>
 }
 
-function SetupEmpty({ children }: { children: ReactNode }) {
-  return <div className="rr-setup-empty"><p className="rr-help">{children}</p></div>
+function SetupEmpty({ children, action }: { children: ReactNode; action?: ReactNode }) {
+  return <div className="rr-setup-empty"><p className="rr-help">{children}</p>{action}</div>
 }
 
 function SetupList({ title, count, children }: { title: string; count: number; children: ReactNode }) {
@@ -679,8 +926,13 @@ function YearSetup({ formId, years, yearStatus, refresh, action }: {
   return (
     <>
       <form id={formId} className="rr-form" onSubmit={createYear}>
-        <label>School year<input name="school_year" required placeholder="2026-2027" /></label>
-        <label className="rr-checkbox rr-year-active"><input name="active" type="checkbox" /> Set as active year</label>
+        <div className="rr-setup-field">
+          <div className="rr-year-label">
+            <label htmlFor={`${formId}-year`}>School year</label>
+            <label className="rr-checkbox"><input name="active" type="checkbox" /> Set as active year</label>
+          </div>
+          <input id={`${formId}-year`} name="school_year" required placeholder="2026-2027" />
+        </div>
       </form>
       {yearStatus}
       {(years.length > 0 || !yearStatus) && <SetupList title="Saved school years" count={years.length}>
@@ -755,7 +1007,14 @@ function SectionSetup({ formId, year, sections, sectionStatus, revision, refresh
   )
 }
 
-function StaffCreation({ formId, refresh, action }: { formId: string; refresh: () => void; action: SetupAction }) {
+function StaffCreation({ formId, year, sections, refresh, action }: {
+  formId: string; year?: Year; sections: Section[]; refresh: () => void; action: SetupAction
+}) {
+  const [role, setRole] = useState<User['role']>('adviser')
+  const [sectionId, setSectionId] = useState('')
+  const availableSections = sections.filter(section => section.adviser_id == null)
+  const busy = Boolean(action.pending)
+
   function createStaff(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const form = event.currentTarget
@@ -765,11 +1024,16 @@ function StaffCreation({ formId, refresh, action }: { formId: string; refresh: (
         name: String(fields.get('name')).trim(),
         email: String(fields.get('email')).trim(),
         password: fields.get('password'),
-        role: fields.get('role'),
+        role,
+        ...(role === 'adviser' && sectionId ? { section_id: Number(sectionId) } : {}),
       }))
       form.reset()
+      setRole('adviser')
+      setSectionId('')
       refresh()
-      return successful(`${member.name} can now sign in as ${member.role === 'adviser' ? 'an adviser' : 'a registrar'}.`)
+      const assigned = availableSections.find(section => String(section.id) === sectionId)
+      const detail = role === 'adviser' && assigned ? ` Assigned to Grade ${assigned.grade_level} – ${assigned.name}.` : ''
+      return successful(`${member.name} can now sign in as an ${staffRoleLabels[member.role].toLowerCase()}.${detail}`)
     })
   }
   return (
@@ -777,13 +1041,26 @@ function StaffCreation({ formId, refresh, action }: { formId: string; refresh: (
       <div className="rr-field-row">
         <label>Full name<input name="name" required maxLength={120} /></label>
         <label>School email<input name="email" type="email" required autoComplete="off" /></label>
-        <Dropdown label="Role" name="role" defaultValue="adviser" disabled={Boolean(action.pending)}
-          options={[{ value: 'adviser', label: 'Adviser' }, { value: 'registrar', label: 'Registrar' }]} />
+        <Dropdown label="Role" value={role} disabled={busy} onChange={value => {
+          setRole(value === 'registrar' ? 'registrar' : 'adviser')
+          setSectionId('')
+        }}
+          options={[
+            { value: 'adviser', label: staffRoleLabels.adviser },
+            { value: 'registrar', label: staffRoleLabels.registrar },
+          ]} />
         <div className="rr-setup-field">
           <label>Password<input name="password" type="password" required minLength={12} maxLength={128} autoComplete="new-password" aria-describedby={`${formId}-password`} /></label>
           <small id={`${formId}-password`} className="rr-help">At least 12 characters.</small>
         </div>
       </div>
+      {role === 'adviser' && <div className="rr-setup-field">
+        <Dropdown label="Grade level & section (optional)" value={sectionId}
+          disabled={busy || availableSections.length === 0} onChange={setSectionId}
+          options={availableSections.length ? [{ value: '', label: 'Leave unassigned' }, ...sectionChoices(availableSections)] : []}
+          placeholder={year ? 'No unassigned sections' : 'No school year available'} />
+        {year && <small className="rr-help">Only showing sections for active school year</small>}
+      </div>}
     </form>
   )
 }
@@ -809,6 +1086,8 @@ function HistorySetup({ formId, year, sections, refresh, action }: {
   const [sectionId, setSectionId] = useState('')
   const [status, setStatus] = useState('active')
   const [rows, setRows] = useState(() => gradeDrafts([]))
+  const learnerNameRef = useRef<HTMLInputElement>(null)
+  const busy = Boolean(action.pending)
   const section = sections.find((entry) => String(entry.id) === sectionId)
   function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -825,6 +1104,7 @@ function HistorySetup({ formId, year, sections, refresh, action }: {
       setStatus('active')
       setRows(gradeDrafts([]))
       refresh()
+      learnerNameRef.current?.focus()
       return successful('Prior final grades saved.')
     })
   }
@@ -836,12 +1116,12 @@ function HistorySetup({ formId, year, sections, refresh, action }: {
         <form id={formId} className="rr-form" onSubmit={save}>
           <SetupSection title="Learner details">
             <div className="rr-field-row">
-              <label>Learner name<input required maxLength={160} value={name} onChange={(event) => setName(event.target.value)} /></label>
-              <label>Learner reference number<input required inputMode="numeric" pattern="[0-9]{12}" maxLength={12} value={lrn} onChange={(event) => setLrn(event.target.value)} /></label>
-              <Dropdown label="Historical section" required value={section?.id ?? ''}
+              <label>Learner name<input ref={learnerNameRef} required maxLength={160} readOnly={busy} value={name} onChange={(event) => setName(event.target.value)} /></label>
+              <label>Learner reference number<input required inputMode="numeric" pattern="[0-9]{12}" maxLength={12} readOnly={busy} value={lrn} onChange={(event) => setLrn(event.target.value)} /></label>
+              <Dropdown label="Historical section" required value={section?.id ?? ''} disabled={busy}
                 placeholder="Select a section" options={sectionChoices(sections)}
                 onChange={value => { setSectionId(value); setStatus('active') }} />
-              <Dropdown label="Historical placement" value={status} onChange={setStatus} options={[
+              <Dropdown label="Historical placement" value={status} onChange={setStatus} disabled={busy} options={[
                 { value: 'active', label: 'Not recorded' }, { value: 'promoted', label: 'Promoted' },
                 { value: 'retained', label: 'Retained' },
                 ...(section?.grade_level === 10 ? [{ value: 'completed', label: 'Completed Grade 10' }] : []),
@@ -849,7 +1129,10 @@ function HistorySetup({ formId, year, sections, refresh, action }: {
             </div>
           </SetupSection>
           <SetupSection title="Final grades">
-            <GradeFields rows={rows} onChange={setRows} disabled={Boolean(action.pending)} />
+            <GradeFields rows={rows} onChange={setRows} disabled={busy} allowRemove
+              footerAction={<button className="rr-button rr-button--text" type="submit" disabled={busy}>
+                Proceed to next learner <ArrowRight size={16} aria-hidden="true" />
+              </button>} />
           </SetupSection>
         </form>
       )}
@@ -857,7 +1140,7 @@ function HistorySetup({ formId, year, sections, refresh, action }: {
   )
 }
 
-type TemplateStatus = { configured: boolean; page_count: number | null }
+type TemplateStatus = { configured: boolean; page_count: number | null; updated_at: string | null }
 
 function TemplateSetup({ formId, revision, refresh, action }: {
   formId: string; revision: number; refresh: () => void; action: SetupAction
@@ -893,7 +1176,10 @@ function TemplateSetup({ formId, revision, refresh, action }: {
       {templates.data && <SetupSection title="Current templates">
         <ul className="rr-template-status">{formTypes.map((form) => {
           const status = templates.data?.[form]
-          return <li key={form}><strong>{form.toUpperCase()}</strong><span className={`rr-badge${status?.configured ? '' : ' rr-badge--neutral'}`}>{status?.configured ? `Configured · ${status.page_count} ${status.page_count === 1 ? 'page' : 'pages'}` : 'Not configured'}</span></li>
+          const label = status?.configured
+            ? `${status.updated_at ? 'Uploaded' : 'Built-in default'} · ${status.page_count} ${status.page_count === 1 ? 'page' : 'pages'}`
+            : 'Not configured'
+          return <li key={form}><strong>{form.toUpperCase()}</strong><span className={`rr-badge${status?.configured ? '' : ' rr-badge--neutral'}`}>{label}</span></li>
         })}</ul>
       </SetupSection>}
       <SetupSection title="Template details">
@@ -917,32 +1203,37 @@ function TemplateSetup({ formId, revision, refresh, action }: {
   )
 }
 
+const yearTile = { id: 'years', title: 'Setup A School Year', description: 'Create school years and choose the active year.', icon: CalendarDays, tone: 'lavender', registrar: true } as const
+const masterlistTile = { id: 'masterlist', title: 'Manage Student Masterlists', description: 'Upload an Excel roster to create or update learner profiles by LRN.', icon: FileSpreadsheet, tone: 'lavender', registrar: false } as const
 const setupTiles = [
-  { id: 'years', title: 'School years', description: 'Create school years and choose the active year.', icon: CalendarDays, tone: 'lavender', registrar: true },
-  { id: 'sections', title: 'Sections and advisers', description: 'Set up Grade 7–10 sections, assign advisers, and create staff accounts.', icon: UsersRound, tone: 'peach', registrar: true },
-  { id: 'masterlist', title: 'Class masterlist', description: 'Upload an Excel roster to create or update learner profiles by LRN.', icon: FileSpreadsheet, tone: 'lavender', registrar: false },
-  { id: 'history', title: 'Prior final grades', description: 'Import or enter previous years’ final grades for permanent SF10 records.', icon: BookOpen, tone: 'mint', registrar: true },
+  yearTile,
+  { id: 'accounts', title: 'Create an Adviser Account', description: 'Create a staff sign-in for an adviser or administrator.', icon: UserRoundPlus, tone: 'mint', registrar: true },
+  { id: 'sections', title: 'Configure Grade Levels and Advisers', description: 'Set up Grade 7–10 sections and assign their advisers.', icon: UsersRound, tone: 'peach', registrar: true },
+  { id: 'templates', title: 'Manage Form Templates', description: 'View, configure, or replace the official SF9 and SF10 templates.', icon: Settings2, tone: 'peach', registrar: true },
+  masterlistTile,
+  { id: 'history', title: 'Historical Grades Import', description: 'Import or enter previous years’ final grades for permanent SF10 records.', icon: BookOpen, tone: 'mint', registrar: true },
 ] as const
 
-const templateTile = { id: 'templates', title: 'Official form templates' } as const
-type SetupTile = typeof setupTiles[number] | typeof templateTile
+type SetupTile = typeof setupTiles[number]
 const setupDialogCopy = {
   years: [
-    { title: 'Add a school year', description: 'Create a school year or set a saved year as active.', submit: 'Create school year', pending: 'creating', busyLabel: 'Creating…', icon: Plus },
+    { description: 'Create a school year or set a saved year as active.', submit: 'Create school year', pending: 'creating', busyLabel: 'Creating…', icon: Plus },
+  ],
+  accounts: [
+    { description: 'Create a staff sign-in. Adviser is selected by default.', submit: 'Create account', pending: 'creating staff', busyLabel: 'Creating…', icon: Plus },
   ],
   sections: [
-    { label: 'Class sections', title: 'Manage class sections', description: 'Add Grade 7–10 sections and assign their advisers.', submit: 'Create section', pending: 'creating section', busyLabel: 'Creating…', icon: Plus },
-    { label: 'Staff accounts', title: 'Add a staff account', description: 'Create a sign-in for an adviser or registrar.', submit: 'Create staff account', pending: 'creating staff', busyLabel: 'Creating…', icon: Plus },
+    { description: 'Add Grade 7–10 sections and assign their advisers.', submit: 'Create section', pending: 'creating section', busyLabel: 'Creating…', icon: Plus },
   ],
   history: [
-    { label: 'Import Excel', title: 'Import prior final grades', description: 'Add historical grades to SF10 records from an Excel workbook.' },
-    { label: 'Enter manually', title: 'Enter prior final grades', description: 'Add a learner’s final grades for a previous school year.', submit: 'Save prior grades', pending: 'saving', busyLabel: 'Saving…', icon: CheckCircle2 },
+    { label: 'Import Excel', description: 'Add historical grades to SF10 records from an Excel workbook.' },
+    { label: 'Enter manually', description: 'Add a learner’s final grades for a previous school year.', submit: 'Save grades', pending: 'saving', busyLabel: 'Saving…', icon: CheckCircle2 },
   ],
   masterlist: [
-    { title: 'Upload a class masterlist', description: 'Select a class and upload its Excel masterlist. RAPID matches learner profiles by their 12-digit LRN.' },
+    { description: 'Create or update learner profiles. This upload does not import grades or attendance.' },
   ],
   templates: [
-    { title: 'Upload an official form template', description: 'Choose SF9 or SF10 and provide the blank PDF with its field mapping.', submit: 'Save official template', pending: 'uploading', busyLabel: 'Uploading…', icon: Upload },
+    { description: 'Choose SF9 or SF10 and provide the blank PDF with its field mapping.', submit: 'Save official template', pending: 'uploading', busyLabel: 'Uploading…', icon: Upload },
   ],
 } as const
 
@@ -951,49 +1242,153 @@ type SetupData = {
   year?: Year
   sections: Section[]
   section?: Section
-  yearPicker: ReactNode
+  yearPicker: (showIcon?: boolean) => ReactNode
   yearStatus: ReactNode
   sectionPicker: ReactNode
   sectionStatus: ReactNode
   revision: number
+  onSection: (id: number) => void
   refresh: () => void
 }
 
-function SetupDialog({ tile, onClose, years, year, sections, section, yearPicker, yearStatus, sectionPicker, sectionStatus, revision, refresh }: SetupData & {
+function SetupDialog({ tile: entryTile, registrar, onClose, years, year, sections, section, yearPicker, yearStatus, sectionPicker, sectionStatus, revision, onSection, refresh }: SetupData & {
   tile: SetupTile
+  registrar: boolean
   onClose: () => void
 }) {
   const action = useAction()
   const [alternate, setAlternate] = useState(false)
+  const [configuringClass, setConfiguringClass] = useState(false)
+  const [useWorkbookClass, setUseWorkbookClass] = useState(false)
+  const [workbookFollowup, setWorkbookFollowup] = useState<WorkbookFollowup>()
+  const [importGrades, setImportGrades] = useState(false)
+  const [generateSf9, setGenerateSf9] = useState(false)
+  const [sf9Preview, setSf9Preview] = useState<{ blob: Blob; name: string }>()
+  const bodyRef = useRef<HTMLDivElement>(null)
   const formId = useId()
   const alternateFormId = `${formId}-alternate`
+  const followupFormId = `${formId}-followup`
   const busy = Boolean(action.pending)
+  const masterlistFlow = entryTile.id === 'masterlist'
+  const gradesSaved = workbookFollowup?.gradesSaved ?? false
+  const hasSelectedWork = (importGrades && !gradesSaved) || generateSf9
+  const tile = configuringClass ? yearTile : entryTile
   const screens = setupDialogCopy[tile.id]
   const heading = (alternate && screens[1]) || screens[0]
   const importing = tile.id === 'history' && !alternate
-  const hasForm = 'submit' in heading && (tile.id !== 'sections' || alternate || !!year) &&
+  const hasForm = 'submit' in heading && (tile.id !== 'sections' || !!year) &&
     (tile.id !== 'history' || sections.length > 0)
   const SubmitIcon = 'icon' in heading ? heading.icon : null
-  const yearControls = yearPicker && <fieldset className="rr-setup-context" disabled={busy}>{yearPicker}</fieldset>
+  const yearControls = year && <fieldset className="rr-setup-context" disabled={busy}>{yearPicker(false)}</fieldset>
   const selectionStatus = year ? sectionStatus : yearStatus
+  const workbookYear = registrar && year && !sectionStatus && (!section || useWorkbookClass) ? year : undefined
+  function showClassSetup(show: boolean) {
+    bodyRef.current?.focus()
+    action.clearNotice()
+    setConfiguringClass(show)
+  }
+
+  function processWorkbook(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!workbookFollowup || !hasSelectedWork) return
+    const { file, sectionId } = workbookFollowup
+    void action.run('processing workbook', async () => {
+      let savedGrades = gradesSaved
+      if (importGrades && !savedGrades) {
+        await api(`/sections/${sectionId}/grades/import-workbook`, { method: 'POST', body: fileBody(file) })
+        savedGrades = true
+        refresh()
+        setWorkbookFollowup({ ...workbookFollowup, gradesSaved: true })
+      }
+      if (generateSf9) {
+        try {
+          const blob = await apiBlob(`/forms/sf9/sections/${sectionId}`)
+          setSf9Preview({ blob, name: `RAPID-SF9-section-${sectionId}.pdf` })
+        } catch {
+          return {
+            kind: 'error',
+            message: `${savedGrades ? 'Your grades were saved, but the SF9 preview couldn’t open.' : 'The SF9 preview couldn’t open.'} Try again.`,
+          }
+        }
+      }
+      bodyRef.current?.focus()
+      setWorkbookFollowup(undefined)
+      const messages = []
+      if (savedGrades) messages.push('Term grades saved.')
+      if (generateSf9) messages.push('SF9 batch PDF generated.')
+      return successful(messages.join(' '))
+    })
+  }
+
+  const feedback = busy ? <p className="rr-loading" role="status">Working…</p> : <NoticeBox notice={action.notice} />
+
+  if (sf9Preview) return <FilePreviewModal title="SF9 preview" name={sf9Preview.name} mime="application/pdf"
+    file={sf9Preview} onClose={() => setSf9Preview(undefined)} />
+
   return (
-    <Modal title={heading.title} description={heading.description}
+    <Modal title={workbookFollowup ? 'Process grades or SF9?' : tile.title}
+      description={workbookFollowup ? 'Select what to process, or leave both unchecked to keep only the saved records.' : heading.description}
       onClose={onClose} busy={busy} wide
       footer={dismiss => <>
-        {(busy || action.notice) && <div className="rr-setup-feedback">
-          {busy ? <p className="rr-loading" role="status">Working…</p> : <NoticeBox notice={action.notice} />}
-        </div>}
-        <div className="rr-setup-actions">
+        {tile.id === 'history' && <button type="button" className="button secondary rr-history-done"
+          onClick={dismiss} disabled={busy}>Done</button>}
+        {!masterlistFlow && (busy || action.notice) && <div className="rr-setup-feedback">{feedback}</div>}
+        {workbookFollowup ? <div className="rr-setup-actions">
+          <button type={hasSelectedWork ? 'submit' : 'button'} form={followupFormId} className="rr-button"
+            onClick={hasSelectedWork ? undefined : dismiss} disabled={busy}>
+            {hasSelectedWork ? 'Process selected' : 'Done'}
+          </button>
+        </div> : <div className="rr-setup-actions">
           {importing && <HistoryImportActions refresh={refresh} action={action} />}
-          <button type="button" className="button secondary" onClick={dismiss} disabled={busy}>Done</button>
-          {tile.id === 'masterlist' && section && <MasterlistActions section={section} refresh={refresh} action={action} />}
+          {tile.id !== 'history' && <button type="button" className="button secondary" onClick={configuringClass ? () => showClassSetup(false) : dismiss} disabled={busy}>
+            {configuringClass ? 'Back to upload' : 'Done'}
+          </button>}
+          {tile.id === 'masterlist' && <MasterlistActions section={section} workbookYear={workbookYear} onSection={id => {
+            setUseWorkbookClass(false)
+            onSection(id)
+          }} refresh={refresh}
+            action={action} onGradeTerms={workbook => {
+              bodyRef.current?.focus()
+              setImportGrades(false)
+              setGenerateSf9(false)
+              setWorkbookFollowup(workbook)
+            }} />}
           {hasForm && <button className="rr-button" type="submit" form={alternate ? alternateFormId : formId}
             disabled={busy} aria-busy={action.pending === heading.pending}>
             {SubmitIcon && <SubmitIcon size={16} aria-hidden="true" />} {action.pending === heading.pending ? heading.busyLabel : heading.submit}
           </button>}
-        </div>
+        </div>}
       </>}>
-      <div className="rr-setup-modal-body">
+      <div className="rr-setup-modal-body" ref={bodyRef} tabIndex={-1}>
+        {workbookFollowup ? <>
+          <NoticeBox notice={workbookFollowup.masterlistNotice} />
+          {busy || action.notice?.kind === 'error' ? feedback : null}
+          <form id={followupFormId} onSubmit={processWorkbook}>
+            <fieldset className="rr-workbook-options" disabled={busy}>
+              <legend>Choose what to process</legend>
+              <label className="rr-workbook-option">
+                <input type="checkbox" checked={importGrades || gradesSaved}
+                  disabled={gradesSaved} onChange={event => setImportGrades(event.target.checked)}
+                  aria-labelledby={`${followupFormId}-grades-label`} aria-describedby={`${followupFormId}-grades-detail`} />
+                <span>
+                  <strong id={`${followupFormId}-grades-label`}>Import term grades</strong>
+                  <small id={`${followupFormId}-grades-detail`}>{gradesSaved ? 'Grades already saved.' : `Workbook grades found in ${workbookFollowup.terms.map(term => `Term ${term}`).join(', ')}.`}</small>
+                </span>
+              </label>
+              <label className="rr-workbook-option">
+                <input type="checkbox" checked={generateSf9} onChange={event => setGenerateSf9(event.target.checked)}
+                  aria-labelledby={`${followupFormId}-sf9-label`} aria-describedby={`${followupFormId}-sf9-detail`} />
+                <span>
+                  <strong id={`${followupFormId}-sf9-label`}>Generate SF9 batch PDF</strong>
+                  <small id={`${followupFormId}-sf9-detail`}>{importGrades && !gradesSaved
+                    ? 'Import the workbook grades first, then preview the section’s SF9.'
+                    : 'Preview the section’s SF9 using grades already saved in RAPID.'}</small>
+                </span>
+              </label>
+            </fieldset>
+          </form>
+        </> : <>
+        {masterlistFlow && feedback}
         {screens.length === 2 && <div className="rr-segment" role="group" aria-label={`${tile.title} options`}>
           {screens.map(({ label }, index) => {
             const isAlternate = index === 1
@@ -1006,32 +1401,39 @@ function SetupDialog({ tile, onClose, years, year, sections, section, yearPicker
           })}
         </div>}
         {tile.id === 'years' && <YearSetup formId={formId} years={years} yearStatus={yearStatus} refresh={refresh} action={action} />}
+        {tile.id === 'accounts' && <StaffCreation formId={formId} year={year} sections={sections} refresh={refresh} action={action} />}
         {tile.id === 'sections' && <>
-          <div className="rr-setup-mode" hidden={alternate}>
-            {yearControls}
-            {year
-              ? <SectionSetup key={year.id} formId={formId} year={year} sections={sections} sectionStatus={sectionStatus} revision={revision} refresh={refresh} action={action} />
-              : yearStatus || <SetupEmpty>Create a school year to start adding sections.</SetupEmpty>}
-          </div>
-          <div className="rr-setup-mode" hidden={!alternate}>
-            <StaffCreation formId={alternateFormId} refresh={refresh} action={action} />
-          </div>
+          {yearControls}
+          {year
+            ? <SectionSetup key={year.id} formId={formId} year={year} sections={sections} sectionStatus={sectionStatus} revision={revision} refresh={refresh} action={action} />
+            : yearStatus || <SetupEmpty>Create a school year to start adding sections.</SetupEmpty>}
         </>}
         {tile.id === 'masterlist' && <>
           {year && <fieldset className="rr-setup-context rr-setup-context--class" disabled={busy}>
-            {yearPicker}{sectionPicker}
+            {yearPicker()}
+            {registrar && section ? <SectionPicker sections={sections} includeWorkbook
+              value={useWorkbookClass ? workbookSectionChoice.value : section.id} onChange={value => {
+                action.clearNotice()
+                const fromWorkbook = value === workbookSectionChoice.value
+                setUseWorkbookClass(fromWorkbook)
+                if (!fromWorkbook) onSection(Number(value))
+              }} /> : sectionPicker}
           </fieldset>}
           {selectionStatus}
-          {!section && !selectionStatus && <SetupEmpty>{year
-            ? 'No sections are available for this school year.'
-            : 'A school year and section are required to upload a masterlist.'}</SetupEmpty>}
-          {section && <p className="rr-help">Upload the ECR workbook with its INPUT DATA sheet or use the blank RAPID template. Re-uploading updates profiles by LRN without adding duplicate learners.</p>}
+          {!section && !selectionStatus && <SetupEmpty action={registrar && !year && (
+            <button type="button" className="rr-button rr-button--secondary" onClick={() => showClassSetup(true)}>
+              <Plus size={16} aria-hidden="true" /> Set up a school year
+            </button>
+          )}>
+            {year ? 'No sections are available for this school year.' : 'A school year and section are required to upload a masterlist.'}{' '}
+            {!registrar && 'Select another school year or ask the administrator to assign you a section.'}
+          </SetupEmpty>}
         </>}
         {tile.id === 'history' && <>
           <div className="rr-setup-mode" hidden={alternate}>
             <ol className="rr-import-steps">
               <li><strong>Download the Excel template</strong><p>Use the workbook provided below so the column headers match.</p></li>
-              <li><strong>Enter prior final grades</strong><p>Use the section IDs listed under Sections and advisers.</p></li>
+              <li><strong>Enter prior final grades</strong><p>Use the section IDs listed under Configure Grade Levels and Advisers.</p></li>
               <li><strong>Upload the completed workbook</strong><p>Review the import result here before closing the dialog.</p></li>
             </ol>
           </div>
@@ -1043,6 +1445,7 @@ function SetupDialog({ tile, onClose, years, year, sections, section, yearPicker
           </div>
         </>}
         {tile.id === 'templates' && <TemplateSetup formId={formId} revision={revision} refresh={refresh} action={action} />}
+        </>}
       </div>
     </Modal>
   )
@@ -1068,7 +1471,7 @@ function SchoolSetup({ registrar, ...props }: SetupData & { registrar: boolean }
           )
         })}
       </div>
-      {selected && <SetupDialog key={selected.id} tile={selected} onClose={() => setSelected(undefined)} {...props} />}
+      {selected && <SetupDialog key={selected.id} tile={selected} registrar={registrar} onClose={() => setSelected(undefined)} {...props} />}
     </>
   )
 }
@@ -1077,10 +1480,11 @@ export function Records({ user, view, yearId, onChange }: { user: User; view: Vi
   const [revision, setRevision] = useState(0)
   const [yearOverride, setYearOverride] = useState<{ external?: number; id: number }>()
   const [sectionId, setSectionId] = useState<number>()
-  const [templateOpen, setTemplateOpen] = useState(false)
+  const [headerDialogOpen, setHeaderDialogOpen] = useState(false)
   const registrar = user.role === 'registrar'
-  const canManageTemplates = view === 'forms' && registrar
+  const showMasterlistUpload = view === 'records'
   const canAccess = view !== 'promotion' || registrar
+  const paginate = view === 'records' || view === 'promotion'
   const schoolYears = useRemote<Year[]>(canAccess ? '/years' : undefined, revision)
   const years = schoolYears.data ?? []
   const selectedYearId = yearOverride && yearOverride.external === yearId ? yearOverride.id : yearId
@@ -1088,44 +1492,60 @@ export function Records({ user, view, yearId, onChange }: { user: User; view: Vi
   const sectionResponse = useRemote<Section[]>(year ? `/sections?year_id=${year.id}` : undefined, revision)
   const sections = sectionResponse.data ?? []
   const section = sections.find((entry) => entry.id === sectionId) ?? sections[0]
+  const roster = useRemote<Student[]>(view !== 'setup' && section ? `/sections/${section.id}/students` : undefined, revision)
+  const studentCount = roster.data?.length
   function retry() { setRevision((value) => value + 1) }
   function refresh() { retry(); onChange?.() }
-  const yearPicker = year && (
-    <Dropdown label={<><CalendarDays size={16} aria-hidden="true" /> School year</>} value={year.id}
+  const yearPicker = (showIcon = true) => year && (
+    <Dropdown label={<>{showIcon && <CalendarDays size={16} aria-hidden="true" />}School year</>} value={year.id}
       onChange={value => { setYearOverride({ external: yearId, id: Number(value) }); setSectionId(undefined) }}
       options={years.map(entry => ({ value: entry.id, label: `${entry.name}${entry.active ? ' · Active' : ''}` }))} />
   )
-  const sectionPicker = <Dropdown className="rr-section-picker" label={<><UsersRound size={16} aria-hidden="true" /> Grade level &amp; section</>}
-    value={section?.id ?? ''} disabled={!sections.length}
-    onChange={value => setSectionId(Number(value))} placeholder={sectionResponse.busy ? 'Loading sections…' : 'No sections available'}
-    options={sectionChoices(sections)} />
+  const sectionPicker = <SectionPicker sections={sections} value={section?.id} loading={sectionResponse.busy}
+    onChange={value => setSectionId(Number(value))} />
   const yearLoading = schoolYears.busy && !schoolYears.data
   const sectionLoading = sectionResponse.busy && !sectionResponse.data
   const yearStatus = (yearLoading || schoolYears.error)
     ? <RemoteStatus busy={yearLoading} error={schoolYears.error} onRetry={retry} /> : null
   const sectionStatus = (sectionLoading || sectionResponse.error)
     ? <RemoteStatus busy={sectionLoading} error={sectionResponse.error} onRetry={retry} /> : null
-  const setupData = { years, year, sections, section, yearPicker, yearStatus, sectionPicker, sectionStatus, revision, refresh }
+  const setupData = { years, year, sections, section, yearPicker, yearStatus, sectionPicker, sectionStatus, revision, onSection: setSectionId, refresh }
+  function sectionContent(term = 1) {
+    return <>
+      {sectionStatus}
+      {view !== 'setup' && year && section
+        ? <SectionWorkspace key={`${view}-${section.id}`} view={view} section={section} year={year} years={years} registrar={registrar}
+          refresh={refresh} revision={revision} roster={roster} paginate={paginate} term={term} />
+        : !schoolYears.busy && !schoolYears.error && !sectionResponse.busy && !sectionResponse.error &&
+          <Empty title={year ? 'No sections available' : 'No school years yet'} standalone>{registrar ? 'Add a school year and its sections in School Year & Class Setup.' : 'Contact the administrator to check your section assignment.'}</Empty>}
+    </>
+  }
   return (
-    <div className="rr-page">
-      {!canAccess ? <Empty title="Registrar access required" standalone>Only registrars can use this workflow.</Empty> : <>
+    <div className={`rr-page${paginate && canAccess ? ' rr-page--roster' : ''}`}>
+      {!canAccess ? <Empty title="Administrator access required" standalone>Only administrators can use this workflow.</Empty> : <>
         {yearStatus}
         {view === 'setup' ? (
           <SchoolSetup registrar={registrar} {...setupData} />
+        ) : view === 'grades' && year ? (
+          <GradeWorkspace key={`${year.id}-${section?.id ?? ''}`} section={section} refresh={refresh}
+            filters={<>{yearPicker()}{sectionPicker}</>}>
+            {sectionContent}
+          </GradeWorkspace>
         ) : <>
-          {(year || canManageTemplates) && <header className="panel rr-selectors">
-            {year && <>{yearPicker}{sectionPicker}</>}
-            {canManageTemplates && <button type="button" className="rr-button rr-button--secondary rr-template-trigger"
-              aria-haspopup="dialog" onClick={() => setTemplateOpen(true)}>
-              <Settings2 size={16} aria-hidden="true" /> Official form templates
-            </button>}
+          {(year || showMasterlistUpload) && <header className="panel rr-selectors">
+            {year && <>{yearPicker()}{sectionPicker}</>}
+            {(showMasterlistUpload || (paginate && studentCount !== undefined)) && <div className="rr-header-tools">
+              {showMasterlistUpload && <button type="button" className="rr-button rr-button--secondary"
+                aria-haspopup="dialog" onClick={() => setHeaderDialogOpen(true)}>
+                <Upload size={16} aria-hidden="true" /> Upload masterlist
+              </button>}
+              {paginate && studentCount !== undefined && <span className="rr-badge rr-student-count">
+                <UsersRound size={15} aria-hidden="true" /> {studentCount} {studentCount === 1 ? 'student' : 'students'}
+              </span>}
+            </div>}
           </header>}
-          {canManageTemplates && templateOpen && <SetupDialog tile={templateTile} onClose={() => setTemplateOpen(false)} {...setupData} />}
-          {sectionStatus}
-          {year && section
-            ? <SectionWorkspace key={`${view}-${section.id}`} view={view} section={section} year={year} years={years} registrar={registrar} refresh={refresh} revision={revision} />
-            : !schoolYears.busy && !schoolYears.error && !sectionResponse.busy && !sectionResponse.error &&
-              <Empty title={year ? 'No sections available' : 'No school years yet'} standalone>{registrar ? 'Add a school year and its sections in School Year & Class Setup.' : 'Contact the registrar to check your section assignment.'}</Empty>}
+          {showMasterlistUpload && headerDialogOpen && <SetupDialog tile={masterlistTile} registrar={registrar} onClose={() => setHeaderDialogOpen(false)} {...setupData} />}
+          {sectionContent()}
         </>}
       </>}
     </div>

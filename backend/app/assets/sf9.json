@@ -1,0 +1,886 @@
+{
+  "fields": [
+    {
+      "page": 1,
+      "path": "sf9.school_year_label",
+      "x": 207.5,
+      "y": 454.0,
+      "font_size": 8,
+      "max_width": 290,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "student.full_name",
+      "x": 82.72,
+      "y": 435.43,
+      "font_size": 8,
+      "max_width": 172,
+      "align": "left"
+    },
+    {
+      "page": 1,
+      "path": "student.lrn",
+      "x": 82.72,
+      "y": 426.15,
+      "font_size": 8,
+      "max_width": 106,
+      "align": "left"
+    },
+    {
+      "page": 1,
+      "path": "student.age",
+      "x": 271.11,
+      "y": 435.43,
+      "font_size": 8,
+      "max_width": 35,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "student.sex",
+      "x": 343.61,
+      "y": 435.43,
+      "font_size": 8,
+      "max_width": 53,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "grade_level",
+      "x": 271.11,
+      "y": 426.15,
+      "font_size": 8,
+      "max_width": 35,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "section_name",
+      "x": 343.61,
+      "y": 426.15,
+      "font_size": 8,
+      "max_width": 55,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "sf9.school_head_name",
+      "x": 122.63,
+      "y": 342.61,
+      "font_size": 8,
+      "max_width": 145,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "sf9.adviser_name",
+      "x": 297.3,
+      "y": 342.61,
+      "font_size": 8,
+      "max_width": 164,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "sf9.adviser_name",
+      "x": 679.12,
+      "y": 152.91,
+      "font_size": 8,
+      "max_width": 140,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "sf9.school_head_name",
+      "x": 508.09,
+      "y": 129.03,
+      "font_size": 8,
+      "max_width": 162,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "sf9.school_head_name",
+      "x": 508.09,
+      "y": 64.05,
+      "font_size": 8,
+      "max_width": 162,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "general_average",
+      "x": 271.11,
+      "y": 125.18,
+      "font_size": 8,
+      "max_width": 35,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "sf9.average_remark",
+      "x": 327.23,
+      "y": 125.18,
+      "font_size": 8,
+      "max_width": 73,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "subjects_by_key.filipino.term_grades.1",
+      "x": 183.66,
+      "y": 277.07,
+      "font_size": 8,
+      "max_width": 30,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "subjects_by_key.filipino.term_grades.2",
+      "x": 212.42,
+      "y": 277.07,
+      "font_size": 8,
+      "max_width": 30,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "subjects_by_key.filipino.term_grades.3",
+      "x": 241.17,
+      "y": 277.07,
+      "font_size": 8,
+      "max_width": 30,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "subjects_by_key.filipino.final_grade",
+      "x": 271.11,
+      "y": 277.07,
+      "font_size": 8,
+      "max_width": 30,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "sf9.subject_remarks.filipino",
+      "x": 327.23,
+      "y": 277.07,
+      "font_size": 8,
+      "max_width": 65,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "subjects_by_key.english.term_grades.1",
+      "x": 183.66,
+      "y": 262.04,
+      "font_size": 8,
+      "max_width": 30,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "subjects_by_key.english.term_grades.2",
+      "x": 212.42,
+      "y": 262.04,
+      "font_size": 8,
+      "max_width": 30,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "subjects_by_key.english.term_grades.3",
+      "x": 241.17,
+      "y": 262.04,
+      "font_size": 8,
+      "max_width": 30,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "subjects_by_key.english.final_grade",
+      "x": 271.11,
+      "y": 262.04,
+      "font_size": 8,
+      "max_width": 30,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "sf9.subject_remarks.english",
+      "x": 327.23,
+      "y": 262.04,
+      "font_size": 8,
+      "max_width": 65,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "subjects_by_key.mathematics.term_grades.1",
+      "x": 183.66,
+      "y": 247.0,
+      "font_size": 8,
+      "max_width": 30,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "subjects_by_key.mathematics.term_grades.2",
+      "x": 212.42,
+      "y": 247.0,
+      "font_size": 8,
+      "max_width": 30,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "subjects_by_key.mathematics.term_grades.3",
+      "x": 241.17,
+      "y": 247.0,
+      "font_size": 8,
+      "max_width": 30,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "subjects_by_key.mathematics.final_grade",
+      "x": 271.11,
+      "y": 247.0,
+      "font_size": 8,
+      "max_width": 30,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "sf9.subject_remarks.mathematics",
+      "x": 327.23,
+      "y": 247.0,
+      "font_size": 8,
+      "max_width": 65,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "subjects_by_key.science.term_grades.1",
+      "x": 183.66,
+      "y": 231.97,
+      "font_size": 8,
+      "max_width": 30,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "subjects_by_key.science.term_grades.2",
+      "x": 212.42,
+      "y": 231.97,
+      "font_size": 8,
+      "max_width": 30,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "subjects_by_key.science.term_grades.3",
+      "x": 241.17,
+      "y": 231.97,
+      "font_size": 8,
+      "max_width": 30,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "subjects_by_key.science.final_grade",
+      "x": 271.11,
+      "y": 231.97,
+      "font_size": 8,
+      "max_width": 30,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "sf9.subject_remarks.science",
+      "x": 327.23,
+      "y": 231.97,
+      "font_size": 8,
+      "max_width": 65,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "subjects_by_key.araling_panlipunan.term_grades.1",
+      "x": 183.66,
+      "y": 216.93,
+      "font_size": 8,
+      "max_width": 30,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "subjects_by_key.araling_panlipunan.term_grades.2",
+      "x": 212.42,
+      "y": 216.93,
+      "font_size": 8,
+      "max_width": 30,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "subjects_by_key.araling_panlipunan.term_grades.3",
+      "x": 241.17,
+      "y": 216.93,
+      "font_size": 8,
+      "max_width": 30,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "subjects_by_key.araling_panlipunan.final_grade",
+      "x": 271.11,
+      "y": 216.93,
+      "font_size": 8,
+      "max_width": 30,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "sf9.subject_remarks.araling_panlipunan",
+      "x": 327.23,
+      "y": 216.93,
+      "font_size": 8,
+      "max_width": 65,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "subjects_by_key.values_education.term_grades.1",
+      "x": 183.66,
+      "y": 201.9,
+      "font_size": 8,
+      "max_width": 30,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "subjects_by_key.values_education.term_grades.2",
+      "x": 212.42,
+      "y": 201.9,
+      "font_size": 8,
+      "max_width": 30,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "subjects_by_key.values_education.term_grades.3",
+      "x": 241.17,
+      "y": 201.9,
+      "font_size": 8,
+      "max_width": 30,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "subjects_by_key.values_education.final_grade",
+      "x": 271.11,
+      "y": 201.9,
+      "font_size": 8,
+      "max_width": 30,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "sf9.subject_remarks.values_education",
+      "x": 327.23,
+      "y": 201.9,
+      "font_size": 8,
+      "max_width": 65,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "subjects_by_key.technology_and_livelihood_education.term_grades.1",
+      "x": 183.66,
+      "y": 186.86,
+      "font_size": 8,
+      "max_width": 30,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "subjects_by_key.technology_and_livelihood_education.term_grades.2",
+      "x": 212.42,
+      "y": 186.86,
+      "font_size": 8,
+      "max_width": 30,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "subjects_by_key.technology_and_livelihood_education.term_grades.3",
+      "x": 241.17,
+      "y": 186.86,
+      "font_size": 8,
+      "max_width": 30,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "subjects_by_key.technology_and_livelihood_education.final_grade",
+      "x": 271.11,
+      "y": 186.86,
+      "font_size": 8,
+      "max_width": 30,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "sf9.subject_remarks.technology_and_livelihood_education",
+      "x": 327.23,
+      "y": 186.86,
+      "font_size": 8,
+      "max_width": 65,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "subjects_by_key.mapeh.term_grades.1",
+      "x": 183.66,
+      "y": 171.82,
+      "font_size": 8,
+      "max_width": 30,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "subjects_by_key.mapeh.term_grades.2",
+      "x": 212.42,
+      "y": 171.82,
+      "font_size": 8,
+      "max_width": 30,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "subjects_by_key.mapeh.term_grades.3",
+      "x": 241.17,
+      "y": 171.82,
+      "font_size": 8,
+      "max_width": 30,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "subjects_by_key.mapeh.final_grade",
+      "x": 271.11,
+      "y": 171.82,
+      "font_size": 8,
+      "max_width": 30,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "sf9.subject_remarks.mapeh",
+      "x": 327.23,
+      "y": 171.82,
+      "font_size": 8,
+      "max_width": 65,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "subjects_by_key.music_and_arts.term_grades.1",
+      "x": 183.66,
+      "y": 156.79,
+      "font_size": 8,
+      "max_width": 30,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "subjects_by_key.music_and_arts.term_grades.2",
+      "x": 212.42,
+      "y": 156.79,
+      "font_size": 8,
+      "max_width": 30,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "subjects_by_key.music_and_arts.term_grades.3",
+      "x": 241.17,
+      "y": 156.79,
+      "font_size": 8,
+      "max_width": 30,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "subjects_by_key.music_and_arts.final_grade",
+      "x": 271.11,
+      "y": 156.79,
+      "font_size": 8,
+      "max_width": 30,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "subjects_by_key.physical_education_and_health.term_grades.1",
+      "x": 183.66,
+      "y": 141.75,
+      "font_size": 8,
+      "max_width": 30,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "subjects_by_key.physical_education_and_health.term_grades.2",
+      "x": 212.42,
+      "y": 141.75,
+      "font_size": 8,
+      "max_width": 30,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "subjects_by_key.physical_education_and_health.term_grades.3",
+      "x": 241.17,
+      "y": 141.75,
+      "font_size": 8,
+      "max_width": 30,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "subjects_by_key.physical_education_and_health.final_grade",
+      "x": 271.11,
+      "y": 141.75,
+      "font_size": 8,
+      "max_width": 30,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "attendance_by_month.6.school_days",
+      "x": 490.13,
+      "y": 529.04,
+      "font_size": 8,
+      "max_width": 23,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "attendance_by_month.7.school_days",
+      "x": 511.15,
+      "y": 529.04,
+      "font_size": 8,
+      "max_width": 23,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "attendance_by_month.8.school_days",
+      "x": 532.18,
+      "y": 529.04,
+      "font_size": 8,
+      "max_width": 23,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "attendance_by_month.9.school_days",
+      "x": 553.2,
+      "y": 529.04,
+      "font_size": 8,
+      "max_width": 23,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "attendance_by_month.10.school_days",
+      "x": 574.22,
+      "y": 529.04,
+      "font_size": 8,
+      "max_width": 23,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "attendance_by_month.11.school_days",
+      "x": 595.24,
+      "y": 529.04,
+      "font_size": 8,
+      "max_width": 23,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "attendance_by_month.12.school_days",
+      "x": 616.27,
+      "y": 529.04,
+      "font_size": 8,
+      "max_width": 23,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "attendance_by_month.1.school_days",
+      "x": 637.29,
+      "y": 529.04,
+      "font_size": 8,
+      "max_width": 23,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "attendance_by_month.2.school_days",
+      "x": 658.31,
+      "y": 529.04,
+      "font_size": 8,
+      "max_width": 23,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "attendance_by_month.3.school_days",
+      "x": 679.33,
+      "y": 529.04,
+      "font_size": 8,
+      "max_width": 23,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "attendance_by_month.4.school_days",
+      "x": 700.36,
+      "y": 529.04,
+      "font_size": 8,
+      "max_width": 23,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "attendance_totals.school_days",
+      "x": 731.66,
+      "y": 529.04,
+      "font_size": 8,
+      "max_width": 40,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "attendance_by_month.6.days_present",
+      "x": 490.13,
+      "y": 510.48,
+      "font_size": 8,
+      "max_width": 23,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "attendance_by_month.7.days_present",
+      "x": 511.15,
+      "y": 510.48,
+      "font_size": 8,
+      "max_width": 23,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "attendance_by_month.8.days_present",
+      "x": 532.18,
+      "y": 510.48,
+      "font_size": 8,
+      "max_width": 23,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "attendance_by_month.9.days_present",
+      "x": 553.2,
+      "y": 510.48,
+      "font_size": 8,
+      "max_width": 23,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "attendance_by_month.10.days_present",
+      "x": 574.22,
+      "y": 510.48,
+      "font_size": 8,
+      "max_width": 23,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "attendance_by_month.11.days_present",
+      "x": 595.24,
+      "y": 510.48,
+      "font_size": 8,
+      "max_width": 23,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "attendance_by_month.12.days_present",
+      "x": 616.27,
+      "y": 510.48,
+      "font_size": 8,
+      "max_width": 23,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "attendance_by_month.1.days_present",
+      "x": 637.29,
+      "y": 510.48,
+      "font_size": 8,
+      "max_width": 23,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "attendance_by_month.2.days_present",
+      "x": 658.31,
+      "y": 510.48,
+      "font_size": 8,
+      "max_width": 23,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "attendance_by_month.3.days_present",
+      "x": 679.33,
+      "y": 510.48,
+      "font_size": 8,
+      "max_width": 23,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "attendance_by_month.4.days_present",
+      "x": 700.36,
+      "y": 510.48,
+      "font_size": 8,
+      "max_width": 23,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "attendance_totals.days_present",
+      "x": 731.66,
+      "y": 510.48,
+      "font_size": 8,
+      "max_width": 40,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "attendance_by_month.6.days_absent",
+      "x": 490.13,
+      "y": 491.91,
+      "font_size": 8,
+      "max_width": 23,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "attendance_by_month.7.days_absent",
+      "x": 511.15,
+      "y": 491.91,
+      "font_size": 8,
+      "max_width": 23,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "attendance_by_month.8.days_absent",
+      "x": 532.18,
+      "y": 491.91,
+      "font_size": 8,
+      "max_width": 23,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "attendance_by_month.9.days_absent",
+      "x": 553.2,
+      "y": 491.91,
+      "font_size": 8,
+      "max_width": 23,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "attendance_by_month.10.days_absent",
+      "x": 574.22,
+      "y": 491.91,
+      "font_size": 8,
+      "max_width": 23,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "attendance_by_month.11.days_absent",
+      "x": 595.24,
+      "y": 491.91,
+      "font_size": 8,
+      "max_width": 23,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "attendance_by_month.12.days_absent",
+      "x": 616.27,
+      "y": 491.91,
+      "font_size": 8,
+      "max_width": 23,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "attendance_by_month.1.days_absent",
+      "x": 637.29,
+      "y": 491.91,
+      "font_size": 8,
+      "max_width": 23,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "attendance_by_month.2.days_absent",
+      "x": 658.31,
+      "y": 491.91,
+      "font_size": 8,
+      "max_width": 23,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "attendance_by_month.3.days_absent",
+      "x": 679.33,
+      "y": 491.91,
+      "font_size": 8,
+      "max_width": 23,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "attendance_by_month.4.days_absent",
+      "x": 700.36,
+      "y": 491.91,
+      "font_size": 8,
+      "max_width": 23,
+      "align": "center"
+    },
+    {
+      "page": 1,
+      "path": "attendance_totals.days_absent",
+      "x": 731.66,
+      "y": 491.91,
+      "font_size": 8,
+      "max_width": 40,
+      "align": "center"
+    }
+  ]
+}

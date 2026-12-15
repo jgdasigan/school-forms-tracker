@@ -117,7 +117,7 @@ export function IntakeForm({ staff = false, onCreated, onSubmittingChange, onRec
     <div className="receipt" role="status">
       <CheckCircle2 size={32} />
       <h2>Request received</h2>
-      <p>Save this reference number and provide it to the registrar when following up.</p>
+      <p>Save this reference number and provide it to the administrator when following up.</p>
       <strong>{receipt.ticket}</strong>
       <button className="button secondary" onClick={() => { setReceipt(null); onReceiptChange?.(false) }}>Submit another request</button>
     </div>

@@ -193,6 +193,7 @@ small { font-size: .79rem; }
 .release-audit-scroll { overflow-x: auto; }
 .release-audit-table { width: 100%; min-width: 29rem; border-collapse: collapse; font-size: .86rem; text-align: start; }
 .release-audit-table :is(th, td) { padding: .8rem; text-align: start; border-bottom: 1px solid var(--line); }
+.release-audit-scroll:has(+ .pagination) tbody tr:last-child td { border-bottom: 0; }
 .release-audit-table th { background: var(--surface-alt); color: var(--muted); font-size: .79rem; }
 .release-audit-table time { white-space: nowrap; }
 .entry-bottom { display: flex; justify-content: space-between; gap: 12px; color: var(--muted); font-size: .76rem; padding: 13px clamp(15px, 3vw, 37px); }

@@ -137,6 +137,40 @@ def test_onboarding_templates_and_scoped_corrections(client):
     ).status_code == 422
 
 
+def test_provisional_finals_can_be_saved_without_locking_and_used_at_finalization(client):
+    section = setup_section(client)
+    assert upload(
+        client, f"sections/{section}/masterlist", ("lrn", "full_name"), [("001234567890", "First Learner")],
+    ).status_code == 200
+    enrollment = client.get(f"sections/{section}/students").json()[0]["id"]
+    record = f"enrollments/{enrollment}"
+    drafts = f"{record}/provisional-finals"
+    for term in (1, 2, 3):
+        assert client.put(f"{record}/terms/{term}", json={"grades": [
+            {"subject": "English", "grade": 90},
+            *([{"subject": "Mathematics", "grade": 82}] if term == 3 else []),
+        ]}).status_code == 200
+
+    grades = [{"subject": "Math", "grade": 85.5}]
+    assert client.put(drafts, json={"grades": grades}, headers={"x-test-user": "2"}).status_code == 403
+    assert client.post(f"{record}/lock").status_code == 422
+    saved = client.put(drafts, json={"grades": grades})
+    assert saved.status_code == 200, saved.text
+    assert saved.json() == {"provisional_finals": [{"subject": "Mathematics", "grade": 85.5}]}
+    detail = client.get(record).json()
+    assert detail["provisional_finals"] == saved.json()["provisional_finals"]
+    assert not detail["locked"] and detail["finals"] == []
+
+    assert client.put(drafts, json={"grades": []}).json() == {"provisional_finals": []}
+    assert client.post(f"{record}/lock").status_code == 422
+    assert client.put(drafts, json={"grades": grades}).status_code == 200
+    locked = client.post(f"{record}/lock")
+    assert locked.status_code == 200, locked.text
+    assert locked.json()["finals"] == [{"subject": "English", "grade": 90}, {"subject": "Mathematics", "grade": 85.5}]
+    assert locked.json()["provisional_finals"] == []
+    assert client.put(drafts, json={"grades": grades}).status_code == 409
+
+
 def test_profile_updates_and_monthly_attendance_are_scoped(client):
     section = setup_section(client)
     adviser = {"x-test-user": "2"}

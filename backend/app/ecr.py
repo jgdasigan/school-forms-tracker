@@ -3,12 +3,15 @@ from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
 
 from openpyxl import Workbook
+from openpyxl.utils import get_column_letter
 
 from .spreadsheets import SheetRow, SpreadsheetValidation
 
 INPUT_SHEET = "INPUT DATA"
+INPUT_HEADER_ROW = 10
 FIRST_LEARNER_ROW = 11
 LAST_LEARNER_ROW = 60
+CLASS_FIELDS = ((18, "school_year"), (27, "grade_level"), (28, "section"))
 TERM_SHEETS = {term: f"TERM {term} SUMMARY" for term in (1, 2, 3)}
 SUBJECT_COLUMNS = (
     "Filipino", "English", "Mathematics", "Science", "Araling Panlipunan",
@@ -27,6 +30,12 @@ class EcrClass:
     section: str
 
 
+@dataclass(frozen=True)
+class ParsedTerm:
+    rows: list[SheetRow]
+    skipped_heading_ranges: list[str]
+
+
 def _text(value: object) -> str:
     return " ".join(str(value).split()).casefold() if value is not None else ""
 
@@ -43,50 +52,121 @@ def _source_cell(formula: object) -> str | None:
     return guarded["cell"] if guarded else None
 
 
-def _roster(workbook: Workbook, target: EcrClass) -> dict[str, SheetRow]:
-    sheet = workbook[INPUT_SHEET]
-    validation = SpreadsheetValidation(INPUT_SHEET)
-    rows = list(sheet.iter_rows(min_row=10, max_row=LAST_LEARNER_ROW, max_col=19))
+def _input_sheet(workbook: Workbook, validation: SpreadsheetValidation) -> list[tuple]:
+    if INPUT_SHEET not in workbook.sheetnames:
+        validation.add(1, "worksheet", "Upload an ECR workbook with its INPUT DATA sheet to infer the class.")
+        validation.raise_if_invalid()
+    rows = list(workbook[INPUT_SHEET].iter_rows(
+        min_row=INPUT_HEADER_ROW, max_row=LAST_LEARNER_ROW, max_col=19
+    ))
+    if len(rows) <= CLASS_FIELDS[-1][0] - INPUT_HEADER_ROW:
+        validation.add(INPUT_HEADER_ROW, "worksheet", "The INPUT DATA sheet is incomplete.")
+        validation.raise_if_invalid()
     headers = rows[0]
     if tuple(_text(headers[index].value) for index in (10, 12, 13, 15, 17, 18)) != (
         "male", "lrn", "birthdate", "female", "lrn", "birthdate",
     ):
-        validation.add(10, "columns", "Use the ECR INPUT DATA layout with separate male and female learner columns.")
-        validation.raise_if_invalid()
+        validation.add(INPUT_HEADER_ROW, "columns", "Use the ECR INPUT DATA layout with separate male and female learner columns.")
 
-    for number, field, expected in (
-        (18, "school_year", target.school_year), (27, "grade_level", target.grade_level),
-        (28, "section", target.section),
-    ):
-        row = rows[number - 10]
+    for number, field in CLASS_FIELDS:
+        row = rows[number - INPUT_HEADER_ROW]
         if _text(row[2].value).replace(" ", "_") != field:
             validation.add(number, field, "The ECR school information header is missing or moved.")
-        elif _text(row[5].value) not in {"", _text(expected)}:
-            validation.add(number, field, "The workbook does not match the selected class.")
+        elif row[5].data_type in {"f", "e"}:
+            validation.add(number, field, "Enter a literal value instead of a formula or Excel error.")
+    validation.raise_if_invalid()
+    return rows
 
+
+def _learner_rows(rows: list[tuple], validation: SpreadsheetValidation) -> dict[str, SheetRow]:
     roster = {}
     for number, row in enumerate(rows[1:], FIRST_LEARNER_ROW):
         for start, sex, lrn_column in ((11, "Male", "M"), (16, "Female", "R")):
             cells = row[start:start + 3]
             fields = ("full_name", "lrn", "birth_date")
+            locations = {field: f"{get_column_letter(start + index)}{number}" for index, field in enumerate(fields, 1)}
             values = {}
             for field, cell in zip(fields, cells, strict=True):
                 if cell.data_type in {"f", "e"}:
-                    validation.add(number, f"{cell.column_letter} ({field})", "Enter a literal value instead of a formula or Excel error.")
+                    validation.add(number, field, "Enter a literal value instead of a formula or Excel error.", cell=locations[field])
                 elif _text(cell.value):
                     values[field] = cell.value
             if values:
-                roster[f"{lrn_column}{number}"] = SheetRow(number, values | {"sex": sex}, INPUT_SHEET)
+                roster[f"{lrn_column}{number}"] = SheetRow(number, values | {"sex": sex}, INPUT_SHEET, locations)
     if not roster:
         validation.add(FIRST_LEARNER_ROW, "learners", "Enter at least one learner in INPUT DATA.")
     validation.raise_if_invalid()
     return roster
 
 
+def _class_values(rows: list[tuple]) -> tuple[object, object, object]:
+    year, grade, section = (rows[number - INPUT_HEADER_ROW][5].value for number, _ in CLASS_FIELDS)
+    return year, grade, section
+
+
+def _grade_level(value: object) -> str:
+    return _text(value).removeprefix("grade ")
+
+
+def _roster(workbook: Workbook, target: EcrClass) -> dict[str, SheetRow]:
+    validation = SpreadsheetValidation(INPUT_SHEET)
+    rows = _input_sheet(workbook, validation)
+    school_year, grade_level, section = _class_values(rows)
+    for (number, field), value, expected in zip(
+        CLASS_FIELDS,
+        (_text(school_year), _grade_level(grade_level), _text(section)),
+        (_text(target.school_year), str(target.grade_level), _text(target.section)),
+        strict=True,
+    ):
+        if value not in {"", expected}:
+            validation.add(number, field, "The workbook does not match the selected class.")
+    validation.raise_if_invalid()
+    return _learner_rows(rows, validation)
+
+
 def read_masterlist(workbook: Workbook, target: EcrClass) -> list[SheetRow] | None:
     if INPUT_SHEET not in workbook.sheetnames:
         return None
     return list(_roster(workbook, target).values())
+
+
+def read_sf9_signatories(workbook: Workbook) -> dict[str, str]:
+    if INPUT_SHEET not in workbook.sheetnames:
+        return {}
+    sheet = workbook[INPUT_SHEET]
+    validation = SpreadsheetValidation(INPUT_SHEET)
+    names = {}
+    for row, field in ((19, "school_head_name"), (26, "adviser_name")):
+        address = f"F{row}"
+        cell = sheet[address]
+        if cell.value is None:
+            continue
+        if cell.data_type in {"f", "e"} or not isinstance(cell.value, str):
+            validation.add(row, field, "Enter the name as plain text.", cell=address)
+            continue
+        name = " ".join(cell.value.split())
+        if len(name) > 160:
+            validation.add(row, field, "Enter a name of at most 160 characters.", cell=address)
+        elif name:
+            names[field] = name
+    validation.raise_if_invalid()
+    return names
+
+
+def read_masterlist_for_year(workbook: Workbook, school_year: str) -> tuple[EcrClass, list[SheetRow]]:
+    validation = SpreadsheetValidation(INPUT_SHEET)
+    rows = _input_sheet(workbook, validation)
+    workbook_year, grade, section = _class_values(rows)
+    if _text(workbook_year) not in {"", _text(school_year)}:
+        validation.add(18, "school_year", "The school year in F18 does not match the selected year.")
+    grade_level = _grade_level(grade)
+    if grade_level not in {"7", "8", "9", "10"}:
+        validation.add(27, "grade_level", "Enter Grade 7, 8, 9, or 10 in F27.")
+    if not isinstance(section, str) or not section.strip():
+        validation.add(28, "section", "Enter a section name in F28.")
+    validation.raise_if_invalid()
+    target = EcrClass(school_year, int(grade_level), section.strip())
+    return target, list(_learner_rows(rows, validation).values())
 
 
 def _mapeh(row: tuple, number: int, validation: SpreadsheetValidation) -> Decimal | None:
@@ -100,7 +180,40 @@ def _mapeh(row: tuple, number: int, validation: SpreadsheetValidation) -> Decima
     return (total / 2).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
 
 
-def read_term(workbook: Workbook, target: EcrClass, term: int) -> list[SheetRow] | None:
+def _is_group_heading(label: object, name: object, lrn: object) -> bool:
+    return _text(label) in {"male", "female"} and not (_text(name) or _text(lrn))
+
+
+def grade_terms(workbook: Workbook) -> list[int]:
+    return [
+        term for term, name in TERM_SHEETS.items()
+        if name in workbook.sheetnames and any(
+            not _is_group_heading(row[1], row[2], row[5]) and any(_text(value) for value in row[10:19])
+            for row in workbook[name].iter_rows(min_row=15, max_row=115, max_col=19, values_only=True)
+        )
+    ]
+
+
+def read_grade_workbook(workbook: Workbook, target: EcrClass) -> dict[int, ParsedTerm]:
+    validation = SpreadsheetValidation(INPUT_SHEET)
+    if INPUT_SHEET not in workbook.sheetnames:
+        validation.add(1, "worksheet", "Upload the full ECR workbook with its INPUT DATA sheet.")
+    terms = grade_terms(workbook)
+    if not terms:
+        validation.add(1, "grades", "The workbook contains no grades in its term summaries.")
+    validation.raise_if_invalid()
+    roster = _roster(workbook, target)
+    result = {}
+    for term in terms:
+        name = TERM_SHEETS[term]
+        term_validation = SpreadsheetValidation(name)
+        result[term] = _term_rows(workbook, name, roster, term_validation)
+        validation.extend(term_validation)
+    validation.raise_if_invalid()
+    return result
+
+
+def read_term(workbook: Workbook, target: EcrClass, term: int) -> ParsedTerm | None:
     if INPUT_SHEET not in workbook.sheetnames and not any(name in workbook.sheetnames for name in TERM_SHEETS.values()):
         return None
     name = TERM_SHEETS[term]
@@ -109,24 +222,35 @@ def read_term(workbook: Workbook, target: EcrClass, term: int) -> list[SheetRow]
         validation.add(1, "worksheet", f"Include both {INPUT_SHEET} and {name} in the workbook.")
         validation.raise_if_invalid()
 
-    roster = _roster(workbook, target)
+    result = _term_rows(workbook, name, _roster(workbook, target), validation)
+    validation.raise_if_invalid()
+    return result
+
+
+def _term_rows(
+    workbook: Workbook, name: str, roster: dict[str, SheetRow], validation: SpreadsheetValidation,
+) -> ParsedTerm:
     rows = workbook[name].iter_rows(min_row=11, max_row=115, max_col=20)
-    identity_headers = next(rows)
-    subject_headers = next(rows)
-    mapeh_headers = next(rows)
+    identity_headers = next(rows, ())
+    subject_headers = next(rows, ())
+    mapeh_headers = next(rows, ())
     if (
-        _text(identity_headers[5].value) != "lrn"
+        not identity_headers or _text(identity_headers[5].value) != "lrn"
         or tuple(_text(cell.value) for cell in subject_headers[10:18]) != TERM_HEADERS
         or tuple(_text(cell.value).replace(" ", "") for cell in mapeh_headers[17:19]) != ("ma", "peh")
     ):
         validation.add(12, "columns", "Use the ECR term summary layout with LRN in F and the subject grades in K–S.")
-        validation.raise_if_invalid()
-    next(rows)
+        return ParsedTerm([], [])
+    next(rows, ())
 
     result = []
+    skipped_heading_ranges = []
     seen = set()
     for number, row in enumerate(rows, 15):
         if not any(_text(cell.value) for cell in row[10:19]):
+            continue
+        if _is_group_heading(row[1].value, row[2].value, row[5].value):
+            skipped_heading_ranges.append(f"K{number}:S{number}")
             continue
         lrn_ref = _source_cell(row[5].value)
         name_ref = _source_cell(row[2].value)
@@ -154,5 +278,4 @@ def read_term(workbook: Workbook, target: EcrClass, term: int) -> list[SheetRow]
 
     if not result and not validation.error_count:
         validation.add(15, "grades", "Enter at least one grade for the selected term.")
-    validation.raise_if_invalid()
-    return result
+    return ParsedTerm(result, skipped_heading_ranges)

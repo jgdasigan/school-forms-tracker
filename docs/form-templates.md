@@ -1,12 +1,18 @@
-# Configure official SF9 and SF10-JHS PDFs
+# Official SF9 and SF10-JHS PDFs
 
-RAPID overlays learner data onto a school-approved blank SF9 or SF10-JHS (Junior High School Learner’s Permanent Academic Record) PDF. The API uses `sf10` for SF10-JHS. [DepEd LIS Support](https://support.lis.deped.gov.ph/support/) is the official starting point; access to LIS/EBEIS materials requires authorized credentials. RAPID does not ship, download, or substitute a blank form.
+RAPID overlays learner data onto a static PDF. The built-in SF9 template uses the Pateros National High School **SF9 - GRADE 4-10** worksheet supplied with the ECR sample, exported as a one-page A4 landscape PDF with both outer borders included. Single and section downloads use it unless an administrator uploads a replacement. RAPID fills the learner name, LRN, age, sex, grade, section, year, signatory names, grades, and available attendance. Age is calculated in completed years from the recorded birth date and the current date in Manila. If the birth date is missing, age stays blank. Custom SF9 mappings can use `student.age`. Worksheet cells without corresponding RAPID records, such as signatures and comments, remain blank. Final grades and the general average appear once saved in RAPID.
+
+An ECR masterlist or grade upload saves the section’s school head from `INPUT DATA!F19` and adviser from `INPUT DATA!F26`. Blank cells preserve previously saved names. Without a workbook adviser, SF9 uses the assigned adviser’s account name. These cells only set printed names; they do not assign staff accounts or add signatures. Re-upload a workbook for sections imported before this feature. Custom SF9 mappings can use `sf9.school_head_name` and `sf9.adviser_name`.
+
+SF9 overlays use Arial for term grades and the general average, and Bookman Old Style for other fields. On Windows or WSL, RAPID can read the installed TrueType fonts. On a hosted backend, mount the font files and set `RAPID_SF9_ARIAL_FONT_PATH` and `RAPID_SF9_BOOKMAN_FONT_PATH` to their paths. Without an installed or configured font, RAPID uses its bundled PDF font for that text. The worksheet labels and SF10 fonts are unchanged.
+
+An administrator must upload the template for SF10-JHS (Junior High School Learner’s Permanent Academic Record). The API uses `sf10` for it. [DepEd LIS Support](https://support.lis.deped.gov.ph/support/) is the starting point for obtaining official school forms.
 
 ## Set up the template
 
-1. As registrar, obtain the approved official worksheet through your school’s authorized DepEd access. Start with a **blank** copy: do not upload learner details, signatures, or a previously filled form.
+1. As an administrator, obtain the approved official worksheet through your school’s authorized DepEd access. Start with a **blank** copy: do not upload learner details, signatures, or a previously filled form.
 2. Export the worksheet's intended print area to a static PDF using the school's approved paper size, orientation, and margins. Keep all pages you want in each download. Export again if the PDF has editable fields, links, comments, scripts, attachments, or password protection.
-3. Measure the boxes on the actual PDF and write the JSON mapping. In RAPID’s School Setup, select the form type and submit the PDF and mapping together. A valid upload replaces that form’s configuration for all backend instances sharing the database. An invalid replacement leaves the previous configuration in place.
+3. Measure the boxes on the actual PDF and write the JSON mapping. In **School Year & Class Setup → Manage Form Templates**, select the form type and submit the PDF and mapping together. A valid upload replaces that form’s configuration for all backend instances sharing the database. An invalid replacement leaves the previous configuration in place.
 4. Verify the result against the approved worksheet using a permitted test record. Print at **Actual size / 100%** on the matching paper, with scaling disabled. Check all pages, long names, and a learner with missing term records before using the template for official records. RAPID retains the template’s page size, crop, rotation, and printed content; it does not calculate the worksheet’s formulas.
 
 ## Coordinate mapping
@@ -37,16 +43,20 @@ These are illustrative positions only, not coordinates for an official worksheet
 
 Only map information recorded in RAPID. Blank values cannot distinguish an unmapped or misspelled path from a missing data point, so check the output against known values. A school may need to complete other official fields separately.
 
+## Rebuild the bundled SF9
+
+From the project root, run `.venv/bin/python backend/tools/build_sf9_template.py /path/to/ecr-workbook.xlsx` with LibreOffice Calc and the DejaVu Sans Mono font available. The tool exports the print layout without the workbook’s sample values or formulas and rebuilds the PDF and mapping in `backend/app/assets`. LibreOffice is not needed to run RAPID or print the forms.
+
 ## HTTP API
 
 All routes require an active staff bearer token. Responses do not expose stored template files or mappings.
 
-- `GET /api/forms/templates` — Any authorized staff member. Returns `{"sf9":{"configured":false,"page_count":null,"updated_at":null},"sf10":{"configured":true,"page_count":2,"updated_at":"2026-07-12T08:30:00+00:00"}}`, with no stored values for unconfigured forms.
-- `POST /api/forms/templates/{form_type}` — Registrar only; `form_type` is `sf9` or `sf10`. Send `multipart/form-data` with file part `template` and a JSON string part `mapping`. Returns the saved form’s status object.
-- `GET /api/forms/sf9/{enrollment_id}` — Registrar or assigned adviser. Returns the current enrollment’s SF9.
-- `GET /api/forms/sf10/{lrn}` — Registrar only. Supply a 12-digit LRN; the form uses locked history only.
-- `GET /api/forms/{form_type}/sections/{section_id}` — Returns one merged PDF with the complete template repeated for each learner in name order. SF9 is available to the registrar and assigned adviser; SF10-JHS is registrar-only. If any learner has no locked academic history, the SF10-JHS batch is rejected so it cannot silently omit a learner.
+- `GET /api/forms/templates` — Any authorized staff member. A built-in template reports `configured: true`, its page count, and `updated_at: null`. Uploaded templates report their upload timestamp. Unconfigured forms have `configured: false` and a null page count.
+- `POST /api/forms/templates/{form_type}` — Administrator only; `form_type` is `sf9` or `sf10`. Send `multipart/form-data` with file part `template` and a JSON string part `mapping`. Returns the saved form’s status object.
+- `GET /api/forms/sf9/{enrollment_id}` — Administrator or assigned adviser. Returns the current enrollment’s SF9.
+- `GET /api/forms/sf10/{lrn}` — Administrator only. Supply a 12-digit LRN; the form uses locked history only.
+- `GET /api/forms/{form_type}/sections/{section_id}` — Returns one merged PDF with the complete template repeated for each learner in name order. SF9 is available to administrators and assigned advisers; SF10-JHS is administrator-only. If any learner has no locked academic history, the SF10-JHS batch is rejected so it cannot silently omit a learner.
 
 Downloads are PDF attachments with `Cache-Control: no-store`; filenames do not include learner names or LRNs. Disable access logging or redact the SF10-JHS learner URL at the API server, proxies, and observability tools because its path contains an LRN.
 
-An unconfigured form returns `409` to authorized callers; there is no fallback PDF. Missing or out-of-scope records return `404`, insufficient role returns `403`, invalid mappings or unusable template PDFs return `422`, and upload or download budget errors return `413`. Upload limits are 5 MiB for the PDF, 128 KiB for the JSON mapping, 12 pages, and 1,000 mapped fields. Batches are limited to 100 learners and 240 pages, and PDF output to 32 MiB. Overly complex page content is also rejected.
+SF10-JHS returns `409` to authorized callers when its template is unconfigured. Missing or out-of-scope records return `404`, insufficient role returns `403`, invalid mappings or unusable template PDFs return `422`, and upload or download budget errors return `413`. Upload limits are 5 MiB for the PDF, 128 KiB for the JSON mapping, 12 pages, and 1,000 mapped fields. Batches are limited to 100 learners and 240 pages, and PDF output to 32 MiB. Overly complex page content is also rejected.

@@ -1,4 +1,5 @@
 import json
+from datetime import date
 from io import BytesIO
 
 import pytest
@@ -6,6 +7,8 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.testclient import TestClient
 from pypdf import PdfReader, PdfWriter
 from pypdf.generic import RectangleObject
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen.canvas import Canvas
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
@@ -50,6 +53,32 @@ def test_batch_overlay_preserves_every_original_page_and_record_order():
         "Synthetic page 1\nMa. Peña\n0\n", "Synthetic page 2\n",
         "Synthetic page 1\nJosé Díaz\n", "Synthetic page 2\n",
     ]
+
+
+def test_sf9_uses_the_numeric_font_for_terms_and_average_only(monkeypatch):
+    detail_font = TTFont("TestSF9Details", "VeraBd.ttf")
+    pdfmetrics.registerFont(detail_font)
+    monkeypatch.setattr(forms, "sf9_font", lambda role: forms.FONT if role == "ARIAL" else detail_font)
+    mapping = layout(
+        "subjects_by_key.science.term_grades.1", "general_average",
+        "subjects_by_key.science.final_grade", "student.full_name", "sf9.school_head_name",
+    )
+    blank, _ = forms.prepare_template(synthetic_pdf(1), mapping)
+    result = forms.render_pdf(blank, mapping, [{
+        "subjects_by_key": {"science": {"term_grades": {"1": 82}, "final_grade": 89}},
+        "general_average": 91.25,
+        "student": {"full_name": "Sample Learner"},
+        "sf9": {"school_head_name": "Sample School Head"},
+    }], form_type="sf9")
+    font_by_text = {}
+
+    def observe(text, _, __, font, ___):
+        if text.strip() and font:
+            font_by_text[text.strip()] = str(font["/BaseFont"]).split("+")[-1]
+
+    PdfReader(BytesIO(result)).pages[0].extract_text(visitor_text=observe)
+    assert font_by_text["82"] == font_by_text["91.25"] == forms.FONT.face.name.decode()
+    assert all(font_by_text[text] == detail_font.face.name.decode() for text in ("89", "Sample Learner", "Sample School Head"))
 
 
 @pytest.mark.parametrize(
@@ -153,6 +182,7 @@ def api(tmp_path):
             return staff
 
     app = FastAPI()
+    app.include_router(academic.router, prefix="/api")
     app.include_router(forms.router, prefix="/api")
     app.dependency_overrides.update({get_db: database, current_user: user})
     with TestClient(app) as client:
@@ -184,6 +214,72 @@ def test_upload_byte_budget_applies_without_content_length(api, monkeypatch):
     assert result.status_code == 413
 
 
+def test_default_sf9_renders_individual_and_section_from_workbook_layout(api):
+    client, _ = api
+    adviser = {"X-Test-Staff": "2"}
+    registrar = {"X-Test-Staff": "1"}
+    status = client.get("/api/forms/templates", headers=adviser).json()
+    assert status["sf9"] == {"configured": True, "page_count": 1, "updated_at": None}
+    assert not status["sf10"]["configured"]
+    assert client.get("/api/forms/sf10/000000000001", headers=registrar).status_code == 409
+
+    template = forms.built_in_sf9()
+    blank, = pdf_text(template.pdf)
+    assert all(text in blank for text in ("PATEROS NATIONAL HIGH SCHOOL", "PERFORMANCE REPORT", "CERTIFICATE OF TRANSFER"))
+    assert "2026-2027" not in blank and "sample" not in blank.casefold()
+    assert all("M00" not in page for page in pdf_text(template.pdf))
+
+    single = client.get("/api/forms/sf9/2", headers=adviser)
+    assert single.status_code == 200
+    page = PdfReader(BytesIO(single.content)).pages[0]
+    operations = page.get_contents().operations
+    bottom_borders = [
+        (start, end)
+        for (start, first), (end, second) in zip(operations, operations[1:])
+        if first == b"m" and second == b"l"
+        and 10 < start[1] == end[1] < 72 and end[0] - start[0] > 300
+    ]
+    assert len(bottom_borders) == 2
+    assert all(10 < start[0] < end[0] < float(page.mediabox.right) - 10 for start, end in bottom_borders)
+    printed, = pdf_text(single.content)
+    assert all(text in printed for text in ("Synthetic Learner", "000000000001", "School Year 2025-2026", "Current", "84"))
+    batch = client.get("/api/forms/sf9/sections/2", headers=adviser)
+    assert batch.status_code == 200 and pdf_text(batch.content) == [printed]
+
+
+@pytest.mark.parametrize(("birth_date", "expected"), [
+    (date(2011, 5, 6), 14),
+    (date(2011, 5, 5), 15),
+    (date(2011, 5, 4), 15),
+    (date(2026, 5, 5), 0),
+    (None, None),
+])
+def test_current_learner_age_matches_individual_and_batch_sf9(api, monkeypatch, birth_date, expected):
+    client, engine = api
+    adviser = {"X-Test-Staff": "2"}
+    monkeypatch.setattr(academic, "_school_today", lambda: date(2026, 5, 5))
+    with Session(engine) as db:
+        db.get(academic.Student, "000000000001").birth_date = birth_date
+        db.commit()
+
+    detail = client.get("/api/enrollments/2", headers=adviser)
+    assert detail.status_code == 200
+    assert detail.json()["student"]["age"] == expected
+
+    for path in ("/api/forms/sf9/2", "/api/forms/sf9/sections/2"):
+        pdf = client.get(path, headers=adviser)
+        assert pdf.status_code == 200
+        age_text = []
+
+        def find_age(text, _matrix, position, _font, _size):
+            x, y = position[4:]
+            if 260 < x < 272 and abs(y - 435.43) < 0.1 and text.strip():
+                age_text.append(text.strip())
+
+        PdfReader(BytesIO(pdf.content)).pages[0].extract_text(visitor_text=find_age)
+        assert age_text == ([] if expected is None else [str(expected)])
+
+
 def test_form_routes_enforce_scope_and_use_locked_history(api):
     client, engine = api
     registrar = {"X-Test-Staff": "1"}
@@ -193,14 +289,13 @@ def test_form_routes_enforce_scope_and_use_locked_history(api):
     sf10 = layout("student.full_name", "history.0.school_year", "history_by_grade_level.7.subjects_by_key.science.final_grade")
 
     assert client.get("/api/forms/templates").status_code == 401
-    assert client.get("/api/forms/sf9/2", headers=adviser).status_code == 409
     assert upload(client, "sf9", 2, sf9).status_code == 403
     assert upload(client, "sf9", 1, sf9).status_code == 200
     assert upload(client, "sf10", 1, sf10).status_code == 200
     assert upload(client, "sf9", 1, sf9, b"not a PDF").status_code == 422
     engine.dispose()
     status = client.get("/api/forms/templates", headers=adviser).json()
-    assert status["sf9"]["configured"] and status["sf10"]["page_count"] == 1
+    assert status["sf9"]["configured"] and status["sf9"]["updated_at"] and status["sf10"]["page_count"] == 1
 
     assert client.get("/api/forms/sf9/2", headers=outsider).status_code == 404
     assert client.get("/api/forms/sf9/sections/2", headers=outsider).status_code == 404

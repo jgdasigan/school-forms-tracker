@@ -5,7 +5,7 @@ import {
   FileStack, FolderOpen, GraduationCap, House, ListChecks, LogOut,
   Menu, PanelLeftClose, School, ShieldCheck,
 } from 'lucide-react'
-import { api, hasSession, setSession, type LoginResult, type User } from './api'
+import { api, hasSession, setSession, staffRoleLabels, type LoginResult, type User } from './api'
 import schoolSeal from './assets/pnhs-seal.png'
 import { ThemeToggle } from './components/ThemeToggle'
 import { IntakeForm, ReleaseAudit, Requests, StatusPill, type RequestItem } from './Requests'
@@ -21,7 +21,7 @@ type Section = { id: number; name: string; grade_level: number }
 const titles: Record<View, string> = {
   overview: 'Dashboard',
   records: 'Student Masterlist',
-  setup: 'School Year & Class Setup',
+  setup: 'School Data Management',
   promotion: 'Promotion & Sectioning',
   grades: 'Grade Management',
   forms: 'DepEd Forms',
@@ -135,6 +135,8 @@ function Overview({ user, year }: { user: User; year?: Year }) {
   const [requests, setRequests] = useState<RequestItem[]>([])
   const [sectionError, setSectionError] = useState('')
   const [requestError, setRequestError] = useState('')
+  const schoolDataAction = year ? "Manage this school year's data"
+    : user.role === 'registrar' ? 'Set up school year' : 'Open School Data Management'
   const date = new Intl.DateTimeFormat('en-PH', {
     weekday: 'long', month: 'long', day: 'numeric', timeZone: 'Asia/Manila',
   }).format(new Date())
@@ -168,8 +170,9 @@ function Overview({ user, year }: { user: User; year?: Year }) {
         <div>
           <p className="eyebrow"> {date}</p>
           <h2>Welcome, {user.name.split(/\s+/)[0]}<span>.</span></h2>
-          <p>{year ? `School year ${year.name} is active. Open the student masterlist to view your learners and their academic records.` : user.role === 'registrar' ? 'Create a school year to start organizing sections and student records.' : 'Your assigned classes will appear once the registrar activates a school year.'}</p>
-          <a className="button primary" href={year || user.role === 'adviser' ? '#/records' : '#/setup'}>{year || user.role === 'adviser' ? 'Open student masterlist' : 'Set up school year'} <ArrowRight size={16} /></a>
+          {year ? <div><span className="status-pill">Academic Year {year.name}</span></div>
+            : <p>{user.role === 'registrar' ? 'Create a school year to start organizing sections and student records.' : 'Your assigned classes will appear once the administrator activates a school year.'}</p>}
+          <a className="button primary" href="#/setup">{schoolDataAction} <ArrowRight size={16} aria-hidden="true" /></a>
         </div>
         <div className="welcome-art" aria-hidden="true">
           <div className="orbit" /><div className="orbit orbit-small" />
@@ -196,7 +199,7 @@ function Overview({ user, year }: { user: User; year?: Year }) {
             <div className="panel-heading"><div><h2>My class sections</h2><p>Classes assigned to you in the active school year.</p></div><a className="button text" href="#/records">Open records <ArrowUpRight size={15} /></a></div>
             {sections.length ? <ul className="dashboard-list">
               {sections.map((section) => <li key={section.id}><span className="tile-icon lavender"><School size={17} /></span><span><strong>{section.name}</strong><small>Grade {section.grade_level}</small></span></li>)}
-            </ul> : <div className="empty-state"><School size={24} /><h3>No assigned classes yet</h3><p>The registrar can assign an adviser to a section.</p></div>}
+            </ul> : <div className="empty-state"><School size={24} /><h3>No assigned classes yet</h3><p>The administrator can assign an adviser to a section.</p></div>}
           </>}
         </section>
         <Suspense fallback={<div className="panel empty-state" role="status"><p>Loading planner…</p></div>}>
@@ -220,7 +223,7 @@ function StaffDesk({ user, view, onLogout }: { user: User; view: StaffView; onLo
   const [menu, setMenu] = useState(false)
   const [revision, setRevision] = useState(0)
   const activeYear = years.find((year) => year.active ?? year.is_active)
-  const role = user.role === 'registrar' ? 'Registrar' : 'Adviser'
+  const role = staffRoleLabels[user.role]
   const initials = user.name.split(/\s+/).slice(0, 2).map((part) => part[0]).join('').toUpperCase()
 
   function navLinks(links: readonly { view: StaffView; icon: typeof School }[]) {

@@ -1,5 +1,7 @@
 export type User = { id: number; name: string; email: string; role: 'registrar' | 'adviser' }
 export type LoginResult = { token: string; user: User }
+export const staffRoleLabels: Record<User['role'], string> = { registrar: 'Administrator', adviser: 'Adviser' }
+
 const prefix = `${(import.meta.env.VITE_API_URL ?? '').replace(/\/+$/, '')}/api`
 const storageKey = 'rapid-staff-session'
 let token = readSession()

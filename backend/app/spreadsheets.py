@@ -1,6 +1,7 @@
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import asdict, dataclass
 from io import BytesIO
+from typing import TypeVar
 from zipfile import BadZipFile, ZipFile
 
 from defusedxml.common import DefusedXmlException
@@ -16,6 +17,7 @@ MAX_UPLOAD_BYTES = 5 * 1024 * 1024
 MAX_EXPANDED_BYTES = 50 * 1024 * 1024
 MAX_DATA_ROWS = 15_000
 MAX_COLUMNS = 32
+WorkbookResult = TypeVar("WorkbookResult")
 
 
 @dataclass(frozen=True)
@@ -23,6 +25,8 @@ class Issue:
     row: int
     field: str
     message: str
+    cell: str | None = None
+    sheet: str | None = None
 
 
 @dataclass(frozen=True)
@@ -30,6 +34,7 @@ class SheetRow:
     number: int
     values: dict[str, object]
     sheet: str | None = None
+    cells: dict[str, str] | None = None
 
 
 class SpreadsheetValidation:
@@ -38,10 +43,14 @@ class SpreadsheetValidation:
         self.error_count = 0
         self.sheet = sheet
 
-    def add(self, row: int, field: str, message: str) -> None:
+    def add(self, row: int, field: str, message: str, *, cell: str | None = None) -> None:
         self.error_count += 1
         if len(self.issues) < 100:
-            self.issues.append(Issue(row, field, message))
+            self.issues.append(Issue(row, field, message, cell=cell, sheet=self.sheet))
+
+    def extend(self, other: "SpreadsheetValidation") -> None:
+        self.error_count += other.error_count
+        self.issues.extend(other.issues[:100 - len(self.issues)])
 
     def raise_if_invalid(self) -> None:
         if self.error_count:
@@ -51,7 +60,7 @@ class SpreadsheetValidation:
                     "message": "No rows were imported. Correct the workbook and upload it again.",
                     "error_count": self.error_count,
                     "errors": [
-                        asdict(issue) | ({"sheet": self.sheet} if self.sheet else {})
+                        {key: value for key, value in asdict(issue).items() if value is not None}
                         for issue in self.issues
                     ],
                 },
@@ -119,15 +128,26 @@ def read_xlsx(
     upload: UploadFile,
     required: tuple[str, ...],
     optional: tuple[str, ...] = (),
-    *,
-    alternate: Callable[[Workbook], list[SheetRow] | None] | None = None,
 ) -> list[SheetRow]:
+    return read_workbook(upload, lambda workbook: read_template_rows(workbook, required, optional))
+
+
+def read_template_rows(
+    workbook: Workbook, required: tuple[str, ...], optional: tuple[str, ...] = (),
+) -> list[SheetRow]:
+    worksheet = workbook.worksheets[0]
+    worksheet.reset_dimensions()
+    return _rows(
+        worksheet.iter_rows(max_col=MAX_COLUMNS + 1), required, optional, SpreadsheetValidation()
+    )
+
+
+def read_workbook(upload: UploadFile, parse: Callable[[Workbook], WorkbookResult]) -> WorkbookResult:
     if not (upload.filename or "").lower().endswith(".xlsx"):
         raise HTTPException(422, "Upload an .xlsx workbook.")
     data = upload.file.read(MAX_UPLOAD_BYTES + 1)
     if len(data) > MAX_UPLOAD_BYTES:
         raise HTTPException(413, "The workbook exceeds the 5 MB upload limit.")
-    validation = SpreadsheetValidation()
     try:
         with ZipFile(BytesIO(data)) as archive:
             if sum(entry.file_size for entry in archive.infolist()) > MAX_EXPANDED_BYTES:
@@ -136,15 +156,7 @@ def read_xlsx(
         try:
             if not workbook.worksheets:
                 raise HTTPException(422, "The workbook must contain a worksheet.")
-            if alternate is not None:
-                rows = alternate(workbook)
-                if rows is not None:
-                    return rows
-            worksheet = workbook.worksheets[0]
-            worksheet.reset_dimensions()
-            return _rows(
-                worksheet.iter_rows(max_col=MAX_COLUMNS + 1), required, optional, validation
-            )
+            return parse(workbook)
         finally:
             workbook.close()
     except HTTPException:

@@ -1,4 +1,5 @@
 import json
+from datetime import date
 from io import BytesIO
 
 import pytest
@@ -24,6 +25,7 @@ def client(monkeypatch, tmp_path):
     monkeypatch.setattr(auth, "engine", engine)
     monkeypatch.setenv("RAPID_REGISTRAR_EMAIL", REGISTRAR)
     monkeypatch.setenv("RAPID_REGISTRAR_PASSWORD", PASSWORD)
+    monkeypatch.setenv("RAPID_REGISTRAR_NAME", "School Registrar")
 
     def database():
         with Session(engine) as session:
@@ -48,6 +50,36 @@ def post(client, route, headers, **values):
     response = client.post(route, headers=headers, json=values)
     assert response.status_code in {200, 201}, response.text
     return response.json()
+
+
+def test_adviser_creation_can_assign_an_unassigned_section(client):
+    registrar = signed_in(client, REGISTRAR)
+    year = post(client, "years", registrar, name="2026-2027", active=True)
+    section = post(client, "sections", registrar, year_id=year["id"], name="Demo", grade_level=7)
+    account = post(
+        client, "staff", registrar, name="Test Adviser", email=ADVISER, password=PASSWORD,
+        role="adviser", section_id=section["id"],
+    )
+    adviser = signed_in(client, ADVISER)
+    sections = client.get("sections", headers=adviser).json()
+    assert [(entry["id"], entry["adviser_id"]) for entry in sections] == [(section["id"], account["id"])]
+
+    next_account = {"name": "Next Staff", "email": "next@example.com", "password": PASSWORD}
+    for role, section_id, expected in (
+        ("adviser", section["id"], 409),
+        ("adviser", section["id"] + 1, 409),
+        ("registrar", section["id"], 422),
+    ):
+        failure = client.post("staff", headers=registrar, json={**next_account, "role": role, "section_id": section_id})
+        assert failure.status_code == expected
+
+    forbidden = client.post("staff", headers=adviser, json={**next_account, "role": "adviser"})
+    assert forbidden.status_code == 403
+    assert forbidden.json()["detail"] == "Administrator access is required."
+    unassigned = post(client, "staff", registrar, **next_account, role="adviser")
+    assert unassigned["email"] == next_account["email"]
+    assert client.get("sections", headers=signed_in(client, unassigned["email"])).json() == []
+    assert client.get("sections", headers=registrar).json()[0]["adviser_id"] == account["id"]
 
 
 def test_authenticated_workflow_from_masterlist_to_sf10_release(client):
@@ -144,3 +176,218 @@ def test_invalid_intake_never_echoes_submitted_values(client):
     response = client.post("public/requests", json={"lrn": "not-a-public-value"})
     assert response.status_code == 422
     assert "not-a-public-value" not in response.text
+
+
+def _ecr_workbook():
+    workbook = Workbook()
+    workbook.active.title = "Home"
+    roster = workbook.create_sheet("INPUT DATA")
+    for cell, value in {
+        "C18": "SCHOOL YEAR", "F18": "2026-2027", "F19": "Sample School Head",
+        "F26": "Sample Class Adviser", "C27": "GRADE LEVEL", "F27": 7,
+        "C28": "SECTION", "F28": "Courage", "K10": "MALE", "P10": "FEMALE",
+        "M10": "LRN", "R10": "LRN", "N10": "BIRTHDATE", "S10": "BIRTHDATE",
+        "L11": "Demo Learner", "M11": "012345678901", "N11": date(2013, 5, 6),
+        "Q11": "Other Learner", "R11": 987654321012, "S11": date(2013, 7, 8),
+    }.items():
+        roster[cell] = value
+    for term in (1, 2, 3):
+        sheet = workbook.create_sheet(f"TERM {term} SUMMARY")
+        sheet["F11"] = "LRN"
+        for column, subject in enumerate(("Filipino", "English", "Mathematics", "Science", "AP", "GMRC/VE", "EPP/TLE", "MAPEH"), 11):
+            sheet.cell(12, column, subject)
+        sheet["R13"], sheet["S13"] = "M A", "P E H"
+        sheet["B65"] = "Female"
+        for row, name, lrn in [(15, "L11", "M11"), (66, "Q11", "R11")]:
+            for column, coordinate in [("C", name), ("F", lrn)]:
+                sheet[f"{column}{row}"] = f"""=IF('INPUT DATA'!{coordinate}="","",'INPUT DATA'!{coordinate})"""
+            for column, grade in enumerate((81, 82, 83, 84 + term, 85, 86, 87, 88, 89), 11):
+                sheet.cell(row, column, grade)
+            sheet[f"T{row}"] = f"=ROUND(AVERAGE(R{row}:S{row}),0)"
+    return workbook
+
+
+def _upload_ecr(client, route, headers, workbook):
+    content = BytesIO()
+    workbook.save(content)
+    return client.post(route, headers=headers, files={"file": ("sample.xlsx", content.getvalue())})
+
+
+def test_ecr_masterlist_infers_section_atomically_for_registrar(client):
+    registrar = signed_in(client, REGISTRAR)
+    post(client, "staff", registrar, email=ADVISER, password=PASSWORD, name="Test Adviser", role="adviser")
+    adviser = signed_in(client, ADVISER)
+    year = post(client, "years", registrar, name="2026-2027", active=True)
+    path = f"years/{year['id']}/masterlist"
+    workbook = _ecr_workbook()
+    roster = workbook["INPUT DATA"]
+    assert _upload_ecr(client, path, adviser, workbook).status_code == 403
+
+    for cell, invalid_value, field, row in (
+        ("F18", "2027-2028", "school_year", 18), ("F27", 6, "grade_level", 27),
+        ("F28", None, "section", 28), ("M11", "1234567890123", "lrn", 11),
+    ):
+        original = roster[cell].value
+        roster[cell].value = invalid_value
+        invalid = _upload_ecr(client, path, registrar, workbook)
+        assert invalid.status_code == 422, invalid.text
+        assert any(
+            issue["sheet"] == "INPUT DATA" and (issue["row"], issue["field"]) == (row, field)
+            for issue in invalid.json()["detail"]["errors"]
+        )
+        assert client.get("sections", headers=registrar).json() == []
+        roster[cell].value = original
+
+    roster["F27"] = "Grade 8"
+    roster["F28"] = "  Determination  "
+    result = _upload_ecr(client, f"{path}?detect_grades=true", registrar, workbook)
+    assert result.status_code == 200, result.text
+    result = result.json()
+    section = result["section"]
+    assert result["section_created"] and result["created"] == 2 and result["grade_terms"] == [1, 2, 3]
+    assert section == {"id": section["id"], "year_id": year["id"], "grade_level": 8, "name": "Determination", "adviser_id": None}
+    learners = client.get(f"sections/{section['id']}/students", headers=registrar).json()
+    assert {learner["lrn"] for learner in learners} == {"012345678901", "987654321012"}
+    assert client.get(f"enrollments/{learners[0]['id']}", headers=registrar).json()["grades"] == []
+    printable = client.get(f"forms/sf9/{learners[0]['id']}", headers=registrar)
+    text = PdfReader(BytesIO(printable.content)).pages[0].extract_text()
+    assert "Sample School Head" in text and "Sample Class Adviser" in text
+
+    roster["F28"] = "DETERMINATION"
+    assert _upload_ecr(client, path, registrar, workbook).json() == {
+        "section": section, "section_created": False, "created": 0, "unchanged": 2,
+    }
+    roster["F28"] = "Conflicting Section"
+    assert _upload_ecr(client, path, registrar, workbook).status_code == 422
+    assert client.get("sections", headers=registrar).json() == [section]
+    workbook.close()
+
+
+def test_ecr_workbook_masterlist_three_terms_correction_and_sf9(client):
+    registrar = signed_in(client, REGISTRAR)
+    adviser_id = post(client, "staff", registrar, email=ADVISER, password=PASSWORD, name="Test Adviser", role="adviser")["id"]
+    adviser = signed_in(client, ADVISER)
+    year = post(client, "years", registrar, name="2026-2027", active=True)
+    section = post(client, "sections", registrar, year_id=year["id"], name="Courage", grade_level=7, adviser_id=adviser_id)
+    base = f"sections/{section['id']}"
+    workbook = _ecr_workbook()
+
+    workbook["INPUT DATA"]["M11"] = 1000000000001
+    workbook["INPUT DATA"]["R11"] = 1000000000002
+    rejected = _upload_ecr(client, f"{base}/masterlist", adviser, workbook)
+    assert rejected.status_code == 422
+    assert rejected.json()["detail"]["errors"] == [
+        {"row": 11, "sheet": "INPUT DATA", "field": "lrn", "cell": cell,
+         "message": "Enter an LRN with exactly 12 digits. This cell has 13 digits."}
+        for cell in ("M11", "R11")
+    ]
+    assert client.get(f"{base}/students", headers=adviser).json() == []
+    workbook["INPUT DATA"]["M11"] = "012345678901"
+    workbook["INPUT DATA"]["R11"] = 987654321012
+    workbook["INPUT DATA"]["F28"] = "Another Section"
+    assert _upload_ecr(client, f"{base}/masterlist", adviser, workbook).status_code == 422
+    workbook["INPUT DATA"]["F28"] = "Courage"
+    assert _upload_ecr(client, f"{base}/masterlist?detect_grades=true", adviser, workbook).json() == {
+        "created": 2, "unchanged": 0, "grade_terms": [1, 2, 3],
+    }
+    assert _upload_ecr(client, f"{base}/masterlist", adviser, workbook).json() == {"created": 0, "unchanged": 2}
+
+    learners = client.get(f"{base}/students", headers=adviser).json()
+    enrollment = f"enrollments/{learners[0]['id']}"
+    profile = client.get(enrollment, headers=adviser).json()["student"]
+    assert (profile["lrn"], profile["birth_date"], profile["sex"]) == ("012345678901", "2013-05-06", "Male")
+
+    def sf9_text():
+        response = client.get(f"forms/sf9/sections/{section['id']}", headers=adviser)
+        assert response.status_code == 200, response.text
+        pages = PdfReader(BytesIO(response.content)).pages
+        assert len(pages) == 2
+        return [page.extract_text() for page in pages]
+
+    assert all("Sample School Head" in text and "Sample Class Adviser" in text for text in sf9_text())
+
+    first_term = workbook["TERM 1 SUMMARY"]
+    grade_path = f"{base}/grades/import"
+    batch_path = f"{base}/grades/import-workbook"
+    for term in (1, 2, 3):
+        workbook[f"TERM {term} SUMMARY"]["K65"] = 90
+
+    first_term["K64"] = 90
+    rejected = _upload_ecr(client, f"{grade_path}?term=1", adviser, workbook)
+    assert rejected.status_code == 422
+    assert rejected.json()["detail"]["errors"][0]["row"] == 64
+    first_term["K64"] = None
+
+    first_term["F66"] = "='INPUT DATA'!M11"
+    rejected = _upload_ecr(client, f"{grade_path}?term=1", adviser, workbook)
+    assert rejected.status_code == 422
+    assert rejected.json()["detail"]["errors"][0]["sheet"] == "TERM 1 SUMMARY"
+    assert client.get(enrollment, headers=adviser).json()["grades"] == []
+    first_term["F66"] = "='INPUT DATA'!R11"
+
+    third_term = workbook["TERM 3 SUMMARY"]
+    third_term["N15"] = 101
+    workbook["INPUT DATA"]["F19"] = "Updated School Head"
+    workbook["INPUT DATA"]["F26"] = None
+    rejected = _upload_ecr(client, batch_path, adviser, workbook)
+    assert rejected.status_code == 422
+    assert rejected.json()["detail"]["errors"][0]["sheet"] == "TERM 3 SUMMARY"
+    assert client.get(enrollment, headers=adviser).json()["grades"] == []
+    assert all("Sample School Head" in text for text in sf9_text())
+    third_term["N15"] = 87
+
+    result = _upload_ecr(client, batch_path, adviser, workbook)
+    assert result.status_code == 200, result.text
+    assert result.json() == {"terms": {
+        str(term): {"students": 2, "grades": 16, "attendance": 0, "skipped_heading_ranges": ["K65:S65"]}
+        for term in (1, 2, 3)
+    }}
+    assert all("Updated School Head" in text and "Sample Class Adviser" in text for text in sf9_text())
+
+    first_term["N15"] = 73
+    workbook["INPUT DATA"]["F19"] = "='INPUT DATA'!F26"
+    rejected = _upload_ecr(client, f"{grade_path}?term=1", adviser, workbook)
+    assert rejected.status_code == 422
+    assert rejected.json()["detail"]["errors"][0]["cell"] == "F19"
+    workbook["INPUT DATA"]["F19"] = None
+    result = _upload_ecr(client, f"{grade_path}?term=1", adviser, workbook)
+    assert result.status_code == 200, result.text
+    assert result.json() == {"students": 2, "grades": 16, "attendance": 0, "skipped_heading_ranges": ["K65:S65"]}
+    for term in (1, 2, 3):
+        sheet = workbook[f"TERM {term} SUMMARY"]
+        for learner_row in (15, 66):
+            for column in range(11, 20):
+                sheet.cell(learner_row, column).value = None
+    assert _upload_ecr(client, f"{base}/masterlist?detect_grades=true", adviser, workbook).json() == {
+        "created": 0, "unchanged": 2,
+    }
+    assert _upload_ecr(client, batch_path, adviser, workbook).status_code == 422
+    workbook.close()
+    grades = client.get(enrollment, headers=adviser).json()["grades"]
+    assert len(grades) == 24
+    assert {entry["grade"] for entry in grades if entry["subject"] == "Filipino"} == {81}
+    assert [(entry["term"], entry["grade"]) for entry in grades if entry["subject"] == "Science"] == [(1, 73), (2, 86), (3, 87)]
+    assert {entry["grade"] for entry in grades if entry["subject"] == "MAPEH"} == {89}
+
+    blank = BytesIO()
+    pdf = canvas.Canvas(blank)
+    pdf.drawString(34, 760, "Synthetic SF9 integration fixture")
+    pdf.save()
+    fields = [
+        "student.full_name", "student.lrn", "student.birth_date", "student.sex",
+        *(f"subjects_by_key.science.term_grades.{term}" for term in (1, 2, 3)),
+        "subjects_by_key.mapeh.term_grades.1",
+    ]
+    mapping = {"fields": [
+        {"page": 1, "path": field, "x": 50, "y": 120 + index * 25}
+        for index, field in enumerate(fields)
+    ]}
+    config = client.post("forms/templates/sf9", headers=registrar, files={"template": ("blank.pdf", blank.getvalue())},
+                         data={"mapping": json.dumps(mapping)})
+    assert config.status_code == 200, config.text
+    sf9 = client.get(f"forms/sf9/{learners[0]['id']}", headers=adviser)
+    assert sf9.status_code == 200, sf9.text
+    text = PdfReader(BytesIO(sf9.content)).pages[0].extract_text().splitlines()
+    assert {"Demo Learner", "012345678901", "2013-05-06", "Male", "73", "86", "87", "89"} <= set(text)
+    batch = client.get(f"forms/sf9/{base}", headers=adviser)
+    assert batch.status_code == 200 and len(PdfReader(BytesIO(batch.content)).pages) == 2

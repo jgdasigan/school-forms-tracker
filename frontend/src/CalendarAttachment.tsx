@@ -1,12 +1,10 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
-import { Download, Ellipsis, FileText, Minus, Plus, Printer } from 'lucide-react'
+import { Download, Ellipsis, FileText } from 'lucide-react'
 import { Button, Menu, MenuItem, MenuTrigger, Popover } from 'react-aria-components'
 import { apiBlob, downloadBlob } from './api'
-import { Modal } from './components/Modal'
-import { printAttachment } from './lib/printAttachment'
+import { FilePreviewModal } from './components/FilePreviewModal'
 
 const LessonPdfPreview = lazy(() => import('./LessonPdfPreview'))
-const zoomLimits = { min: 50, max: 200, step: 25 }
 
 function formatSize(bytes: number) {
   const [size, unit] = bytes >= 1024 ** 2 ? [bytes / 1024 ** 2, 'MB']
@@ -26,13 +24,7 @@ export function CalendarAttachment({ path, name, mime, size, disabled, onModify 
   const [loadError, setLoadError] = useState('')
   const [downloadError, setDownloadError] = useState('')
   const [downloading, setDownloading] = useState(false)
-  const [zoom, setZoom] = useState(100)
-  const [printing, setPrinting] = useState(false)
-  const [printError, setPrintError] = useState('')
   const tile = useRef<HTMLDivElement>(null)
-  const printJob = useRef<AbortController>(null)
-
-  useEffect(() => () => printJob.current?.abort(), [])
 
   useEffect(() => {
     if (!visual || !tile.current) return
@@ -80,36 +72,11 @@ export function CalendarAttachment({ path, name, mime, size, disabled, onModify 
 
   function openPreview() {
     setDownloadError('')
-    setPrintError('')
-    setZoom(100)
     if (visual && (!load || loadError)) {
       setLoadError('')
       setLoad(current => current + 1)
     }
     setPreview(true)
-  }
-
-  function closePreview() {
-    printJob.current?.abort()
-    setPrinting(false)
-    setPreview(false)
-  }
-
-  async function printFile() {
-    if (!file || printing) return
-    printJob.current?.abort()
-    const request = new AbortController()
-    printJob.current = request
-    setPrinting(true)
-    setPrintError('')
-    try {
-      const pages = image ? [file.blob] : (await import('./LessonPdfPreview')).pdfPrintPages(file.blob, request.signal)
-      await printAttachment(name, pages, request.signal)
-    } catch (error) {
-      if (!request.signal.aborted) setPrintError(error instanceof Error ? error.message : 'Couldn’t prepare this file for printing.')
-    } finally {
-      if (!request.signal.aborted) setPrinting(false)
-    }
   }
 
   return (
@@ -144,38 +111,8 @@ export function CalendarAttachment({ path, name, mime, size, disabled, onModify 
         </div>
       </div>
       {!preview && downloadError && <p className="planner-error" role="alert">{downloadError}</p>}
-      {preview && <Modal title="File preview" description={name} onClose={closePreview} className={visual ? 'attachment-preview-modal' : undefined}
-        footer={<>
-          <button type="button" className="button secondary" disabled={downloading} onClick={() => void saveFile()}>
-            <Download size={16} aria-hidden="true" /> {downloadLabel}
-          </button>
-          {visual && <button type="button" className="button primary" disabled={!file || printing}
-            aria-busy={printing} onClick={() => void printFile()}>
-            <Printer size={16} aria-hidden="true" /> {printing ? 'Preparing print…' : 'Print'}
-          </button>}
-        </>}>
-        <div className="attachment-preview">
-          {visual && file && <div className="attachment-zoom" role="group" aria-label="Preview zoom">
-            <button type="button" className="icon-button" aria-label="Zoom out" disabled={zoom === zoomLimits.min}
-              onClick={() => setZoom(value => Math.max(zoomLimits.min, value - zoomLimits.step))}><Minus size={16} aria-hidden="true" /></button>
-            <button type="button" className="button text" title="Reset zoom" aria-label={`Reset zoom, currently ${zoom}%`}
-              onClick={() => setZoom(100)}>{zoom}%</button>
-            <button type="button" className="icon-button" aria-label="Zoom in" disabled={zoom === zoomLimits.max}
-              onClick={() => setZoom(value => Math.min(zoomLimits.max, value + zoomLimits.step))}><Plus size={16} aria-hidden="true" /></button>
-          </div>}
-          {!visual ? <p>Preview isn’t available for this file type. Download the file to open it.</p>
-            : loadError ? <p className="planner-error" role="alert">{loadError}</p>
-            : !file ? <p role="status">Loading preview…</p>
-            : file.url ? <div className="attachment-page-viewport" role="region" aria-label="Image preview" tabIndex={0}>
-              <div className="attachment-page-surface" style={{ width: `${zoom}%` }}>
-                <img className="lesson-image" src={file.url} alt={`Preview of ${name}`} />
-              </div>
-            </div>
-            : <Suspense fallback={<p role="status">Loading PDF viewer…</p>}><LessonPdfPreview file={file.blob} zoom={zoom} /></Suspense>}
-          {downloadError && <p className="planner-error" role="alert">{downloadError}</p>}
-          {printError && <p className="planner-error" role="alert">{printError}</p>}
-        </div>
-      </Modal>}
+      {preview && <FilePreviewModal name={name} mime={mime} file={file} loadError={loadError}
+        downloadError={downloadError} downloading={downloading} onDownload={() => void saveFile()} onClose={() => setPreview(false)} />}
     </div>
   )
 }

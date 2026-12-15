@@ -7,8 +7,8 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pwdlib import PasswordHash
-from pydantic import BaseModel, ConfigDict, EmailStr, StringConstraints
-from sqlalchemy import ForeignKey, String, delete, select
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, StringConstraints
+from sqlalchemy import ForeignKey, String, delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
@@ -49,6 +49,7 @@ class StaffCreate(Login):
     name: Name
     role: Role
     password: Annotated[str, StringConstraints(min_length=12, max_length=128)]
+    section_id: Annotated[int, Field(gt=0)] | None = None
 
 
 class StaffView(BaseModel):
@@ -93,17 +94,31 @@ def current_user(
 
 def require_registrar(user: Annotated[User, Depends(current_user)]) -> User:
     if user.role != "registrar":
-        raise HTTPException(403, "Registrar access is required.")
+        raise HTTPException(403, "Administrator access is required.")
     return user
 
 
 def create_staff(db: Session, data: StaffCreate) -> User:
+    if data.section_id is not None and data.role != "adviser":
+        raise HTTPException(422, "Only adviser accounts can be assigned to a section.")
     user = User(
         name=data.name, email=data.email.lower(), role=data.role,
         password_hash=passwords.hash(data.password),
     )
     db.add(user)
     try:
+        if data.section_id is not None:
+            from .academic import Section
+
+            db.flush()
+            # Do not replace an adviser who was assigned while this form was open.
+            assigned_id = db.scalar(
+                update(Section).where(Section.id == data.section_id, Section.adviser_id.is_(None))
+                .values(adviser_id=user.id).returning(Section.id)
+            )
+            if assigned_id is None:
+                db.rollback()
+                raise HTTPException(409, "That section is no longer available. Choose another section or leave it unassigned.")
         db.commit()
     except IntegrityError as exc:
         db.rollback()

@@ -1,0 +1,27 @@
+.modal.attachment-preview-modal { width: min(58rem, calc(100% - 1.25rem)); }
+.attachment-preview { display: grid; gap: .6rem; }
+.attachment-preview > p:not(.notice) { padding: .65rem 0; color: var(--muted); text-align: center; }
+.attachment-zoom, .file-preview-pager { display: flex; align-items: center; gap: .3rem; }
+.attachment-zoom { justify-content: flex-end; }
+.file-preview-pager { justify-content: center; margin-bottom: .35rem; }
+:is(.attachment-zoom, .file-preview-pager) .icon-button { min-height: 32px; width: 32px; border-radius: var(--radius-small); }
+.attachment-zoom .button { min-height: 32px; min-width: 3.75rem; border-radius: var(--radius-small); font-variant-numeric: tabular-nums; }
+.attachment-page-viewport {
+  max-height: 63dvh;
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--surface-alt);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-small);
+}
+.attachment-page-surface { margin-inline: auto; }
+.attachment-page-surface :is(img, canvas:not([hidden])) { display: block; width: 100%; height: auto; }
+.attachment-print-frame {
+  position: fixed;
+  inset: 0 auto auto 0;
+  width: 1px;
+  height: 1px;
+  border: 0;
+  opacity: 0;
+  pointer-events: none;
+}

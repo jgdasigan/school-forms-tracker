@@ -1,11 +1,14 @@
+import os
 import re
 import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
+from functools import cache
 from io import BytesIO
 from math import isfinite
+from pathlib import Path as FilePath
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Path, Request, Response, UploadFile
@@ -34,6 +37,7 @@ RecordId = Annotated[int, Path(gt=0)]
 LearnerReference = Annotated[str, Path(pattern=r"^[0-9]{12}$")]
 
 FORM_LABELS = {"sf9": "SF9", "sf10": "SF10-JHS"}
+FORM_ASSETS = FilePath(__file__).with_name("assets")
 MAX_TEMPLATE_BYTES = 5 * 1024 * 1024
 MAX_MAPPING_BYTES = 128 * 1024
 MAX_UPLOAD_REQUEST_BYTES = MAX_TEMPLATE_BYTES + MAX_MAPPING_BYTES + 16 * 1024
@@ -59,6 +63,33 @@ PAGE_CONTENT_FILTERS = frozenset({
 })
 FONT = TTFont("RAPIDForms", "Vera.ttf")
 pdfmetrics.registerFont(FONT)
+
+
+@cache
+def sf9_font(role: Literal["ARIAL", "BOOKMAN"]) -> TTFont:
+    filename = "arial.ttf" if role == "ARIAL" else "BOOKOS.TTF"
+    configured = os.getenv(f"RAPID_SF9_{role}_FONT_PATH")
+    if configured:
+        path = FilePath(configured)
+    else:
+        windows_fonts = FilePath(os.environ["WINDIR"]) / "Fonts" if "WINDIR" in os.environ else FilePath("/mnt/c/Windows/Fonts")
+        path = windows_fonts / filename
+        if not path.is_file():
+            return FONT
+    font = TTFont(f"RAPIDSF9{role}", str(path))
+    pdfmetrics.registerFont(font)
+    return font
+
+
+def overlay_font(form_type: FormType | None, path: str) -> TTFont:
+    if form_type != "sf9":
+        return FONT
+    parts = path.split(".")
+    is_term_grade = (
+        len(parts) >= 2 and parts[-2] == "term_grades"
+        or len(parts) == 3 and parts[0] == "grades" and parts[-1] == "grade"
+    )
+    return sf9_font("ARIAL" if is_term_grade or parts[-1] == "general_average" else "BOOKMAN")
 
 
 class FormUploadBudgetRoute(APIRoute):
@@ -129,6 +160,13 @@ class TemplateMapping(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     fields: Annotated[list[OverlayField], Field(min_length=1, max_length=MAX_FIELDS)]
+
+
+@dataclass(frozen=True)
+class BuiltInTemplate:
+    pdf: bytes
+    mapping: TemplateMapping
+    page_count: int
 
 
 class TemplateError(ValueError):
@@ -336,7 +374,7 @@ def lookup(data: Mapping, path: str):
     return value
 
 
-def field_text(data: Mapping, field: OverlayField, index: int) -> str:
+def field_text(data: Mapping, field: OverlayField, index: int, font: TTFont) -> str:
     value = lookup(data, field.path)
     if value is AMBIGUOUS_SUBJECT:
         raise FieldRenderError(f"Mapping field {index} matches multiple subjects. Use an indexed grade path or resolve the subject names.")
@@ -353,7 +391,7 @@ def field_text(data: Mapping, field: OverlayField, index: int) -> str:
     if len(raw) > MAX_FIELD_TEXT:
         raise FieldRenderError(f"The value for mapping field {index} is too long to print.")
     text = " ".join(raw.split())
-    if any(ord(character) not in FONT.face.charToGlyph for character in text):
+    if any(ord(character) not in font.face.charToGlyph for character in text):
         raise FieldRenderError(f"The value for mapping field {index} contains characters the PDF font cannot print.")
     return text
 
@@ -422,25 +460,42 @@ def history_view(history: list[dict]) -> dict:
     }
 
 
+def sf9_record_view(detail: dict, signatories: dict[str, str | None]) -> dict:
+    record = record_view(detail)
+    average = detail["general_average"]
+    record["sf9"] = {
+        "school_year_label": f"School Year {detail['school_year']}",
+        **signatories,
+        "subject_remarks": {
+            key: "Passed" if subject["final_grade"] >= 75 else "Failed"
+            for key, subject in record["subjects_by_key"].items()
+            if subject is not AMBIGUOUS_SUBJECT and "final_grade" in subject
+        },
+        "average_remark": None if average is None else "Passed" if average >= 75 else "Failed",
+    }
+    return record
+
+
 def overlay_page(
-    layout: PrintPage, fields: list[tuple[int, OverlayField]], record: Mapping
+    layout: PrintPage, fields: list[tuple[int, OverlayField]], record: Mapping, form_type: FormType | None,
 ):
     if not fields:
         return None
     stream = BytesIO()
     canvas = Canvas(stream, pagesize=(layout.width, layout.height), pageCompression=1)
     for index, field in fields:
-        text = field_text(record, field, index)
+        font = overlay_font(form_type, field.path)
+        text = field_text(record, field, index, font)
         if not text:
             continue
         size = float(field.font_size)
-        width = pdfmetrics.stringWidth(text, FONT.fontName, size)
+        width = pdfmetrics.stringWidth(text, font.fontName, size)
         available = field_width(field, layout)
         if width > available:
             size *= available / width
             if size < MIN_FONT_SIZE:
                 raise FieldRenderError(f"The value for mapping field {index} does not fit. Widen its mapping box.")
-        canvas.setFont(FONT.fontName, size)
+        canvas.setFont(font.fontName, size)
         draw_text = {
             "left": canvas.drawString,
             "center": canvas.drawCentredString,
@@ -452,7 +507,9 @@ def overlay_page(
     return PdfReader(stream, strict=True).pages[0]
 
 
-def render_pdf(pdf: bytes, mapping: TemplateMapping, records: Sequence[Mapping]) -> bytes:
+def render_pdf(
+    pdf: bytes, mapping: TemplateMapping, records: Sequence[Mapping], *, form_type: FormType | None = None,
+) -> bytes:
     reader, layouts, decoded_content = read_template(pdf)
     validate_fields(mapping, layouts)
     if (
@@ -469,7 +526,7 @@ def render_pdf(pdf: bytes, mapping: TemplateMapping, records: Sequence[Mapping])
     for record in records:
         for index, original_page in enumerate(reader.pages):
             layout = layouts[index]
-            overlay = overlay_page(layout, fields_by_page.get(index + 1, []), record)
+            overlay = overlay_page(layout, fields_by_page.get(index + 1, []), record, form_type)
             if overlay is None:
                 writer.add_page(original_page)
                 continue
@@ -483,23 +540,36 @@ def render_pdf(pdf: bytes, mapping: TemplateMapping, records: Sequence[Mapping])
     return buffer.getvalue()
 
 
-def template_or_error(db: Session, form_type: FormType) -> FormTemplate:
+@cache
+def built_in_sf9() -> BuiltInTemplate:
+    pdf = (FORM_ASSETS / "sf9.pdf").read_bytes()
+    mapping = TemplateMapping.model_validate_json((FORM_ASSETS / "sf9.json").read_bytes())
+    _, layouts, _ = read_template(pdf)
+    validate_fields(mapping, layouts)
+    return BuiltInTemplate(pdf, mapping, len(layouts))
+
+
+def template_or_error(db: Session, form_type: FormType) -> FormTemplate | BuiltInTemplate:
     template = db.get(FormTemplate, form_type)
-    if template is None:
-        raise HTTPException(409, f"Ask a registrar to configure the official {FORM_LABELS[form_type]} PDF template.")
-    return template
+    if template is not None:
+        return template
+    if form_type == "sf9":
+        return built_in_sf9()
+    raise HTTPException(409, f"Ask an administrator to configure the official {FORM_LABELS[form_type]} PDF template.")
 
 
-def pdf_download(template: FormTemplate, records: Sequence[Mapping], filename: str) -> Response:
+def pdf_download(
+    template: FormTemplate | BuiltInTemplate, records: Sequence[Mapping], filename: str, *, form_type: FormType | None = None,
+) -> Response:
     try:
-        mapping = TemplateMapping.model_validate(template.mapping)
-        result = render_pdf(template.pdf, mapping, records)
+        mapping = template.mapping if isinstance(template, BuiltInTemplate) else TemplateMapping.model_validate(template.mapping)
+        result = render_pdf(template.pdf, mapping, records, form_type=form_type)
     except FieldRenderError as exc:
         raise HTTPException(422, str(exc)) from None
     except PdfBudgetExceeded:
         raise HTTPException(413, "This download exceeds the PDF size or page budget. Download smaller groups or individual forms.") from None
     except PDF_ERRORS:
-        raise HTTPException(409, "The configured template could not be rendered. Ask a registrar to re-upload it.") from None
+        raise HTTPException(409, "The configured template could not be rendered. Ask an administrator to re-upload it.") from None
     return PdfResponse(
         result,
         headers={
@@ -513,6 +583,7 @@ def pdf_download(template: FormTemplate, records: Sequence[Mapping], filename: s
 @router.get("/templates", response_model=dict[FormType, TemplateStatus])
 def template_status(db: Database, _user: Staff):
     status = {form_type: TemplateStatus(configured=False) for form_type in FORM_LABELS}
+    status["sf9"] = TemplateStatus(configured=True, page_count=built_in_sf9().page_count)
     for form_type, page_count, updated_at in db.execute(
         select(FormTemplate.form_type, FormTemplate.page_count, FormTemplate.updated_at)
     ):
@@ -564,8 +635,22 @@ def upload_template(
 def download_sf9(enrollment_id: RecordId, db: Database, user: Staff):
     enrollment = academic.get_enrollment_for_user(db, user, enrollment_id)
     template = template_or_error(db, "sf9")
-    record = record_view(academic.enrollment_detail(db, enrollment))
-    return pdf_download(template, [record], "RAPID-SF9.pdf")
+    detail = academic.enrollment_detail(db, enrollment)
+    signatories = _sf9_signatories(db, enrollment.section_id, detail["section"]["adviser_id"])
+    record = sf9_record_view(detail, signatories)
+    return pdf_download(template, [record], "RAPID-SF9.pdf", form_type="sf9")
+
+
+def _sf9_signatories(db: Session, section_id: int, adviser_id: int | None) -> dict[str, str | None]:
+    stored = db.get(academic.SectionSf9Signatories, section_id)
+    adviser_name = stored.adviser_name if stored is not None else None
+    if not adviser_name and adviser_id is not None:
+        adviser = db.get(User, adviser_id)
+        adviser_name = adviser.name if adviser else None
+    return {
+        "school_head_name": stored.school_head_name if stored is not None else None,
+        "adviser_name": adviser_name,
+    }
 
 
 @router.get("/sf10/{lrn}", response_class=PdfResponse, response_model=None)
@@ -581,7 +666,7 @@ def download_sf10(lrn: LearnerReference, db: Database, _user: Registrar):
 def download_section(form_type: FormType, section_id: RecordId, db: Database, user: Staff):
     if form_type == "sf10":
         require_registrar(user)
-    academic._section_for_user(db, user, section_id)
+    section = academic._section_for_user(db, user, section_id)
     template = template_or_error(db, form_type)
     enrollment = academic.Enrollment
     student = academic.Student
@@ -596,11 +681,12 @@ def download_section(form_type: FormType, section_id: RecordId, db: Database, us
     if len(rows) > MAX_RECORDS or len(rows) * template.page_count > MAX_OUTPUT_PAGES:
         raise HTTPException(413, "This section exceeds the PDF size or page budget. Download individual forms.")
     if form_type == "sf9":
-        records = [record_view(academic.enrollment_detail(db, row)) for row in rows]
+        signatories = _sf9_signatories(db, section_id, section.adviser_id)
+        records = [sf9_record_view(academic.enrollment_detail(db, row), signatories) for row in rows]
     else:
         histories = [academic.student_history(db, row.lrn) for row in rows]
         missing = sum(not history for history in histories)
         if missing:
             raise HTTPException(409, f"{missing} section learner(s) have no locked academic history. Lock their records before downloading the batch.")
         records = [history_view(history) for history in histories]
-    return pdf_download(template, records, f"RAPID-{FORM_LABELS[form_type]}-section-{section_id}.pdf")
+    return pdf_download(template, records, f"RAPID-{FORM_LABELS[form_type]}-section-{section_id}.pdf", form_type=form_type)

@@ -1,11 +1,13 @@
 import re
 from collections import defaultdict
-from datetime import date
+from dataclasses import dataclass
+from datetime import date, datetime
 from decimal import Decimal
-from functools import partial
 from typing import Annotated, Literal
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Body, Depends, File, HTTPException, Query, UploadFile
+from openpyxl import Workbook
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, ValidationError, model_validator
 from sqlalchemy import (
     CheckConstraint,
@@ -24,8 +26,11 @@ from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from .auth import User, current_user, require_registrar
 from .db import Base, get_db
-from .ecr import EcrClass, read_masterlist, read_term
-from .spreadsheets import SheetRow, SpreadsheetValidation, read_xlsx, workbook_response
+from .ecr import (
+    INPUT_SHEET, EcrClass, ParsedTerm, grade_terms, read_grade_workbook, read_masterlist,
+    read_masterlist_for_year, read_sf9_signatories, read_term,
+)
+from .spreadsheets import SheetRow, SpreadsheetValidation, read_template_rows, read_workbook, read_xlsx, workbook_response
 
 router = APIRouter(tags=["academic records"])
 Db = Annotated[Session, Depends(get_db)]
@@ -118,6 +123,14 @@ class Section(Base):
     name: Mapped[str] = mapped_column(String(160))
     name_key: Mapped[str] = mapped_column(String(480))
     adviser_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), index=True)
+
+
+class SectionSf9Signatories(Base):
+    __tablename__ = "section_sf9_signatories"
+
+    section_id: Mapped[int] = mapped_column(ForeignKey("sections.id", ondelete="CASCADE"), primary_key=True)
+    school_head_name: Mapped[str | None] = mapped_column(String(160))
+    adviser_name: Mapped[str | None] = mapped_column(String(160))
 
 
 class Student(Base):
@@ -216,6 +229,16 @@ class FinalGrade(Base):
     grade: Mapped[Decimal] = mapped_column(Numeric(9, 6))
 
 
+class ProvisionalFinalGrade(Base):
+    __tablename__ = "provisional_final_grades"
+    __table_args__ = (CheckConstraint("grade BETWEEN 0 AND 100", name="provisional_final_grade_value"),)
+
+    enrollment_id: Mapped[int] = mapped_column(ForeignKey("enrollments.id", ondelete="CASCADE"), primary_key=True)
+    subject_key: Mapped[str] = mapped_column(String(300), primary_key=True)
+    subject: Mapped[str] = mapped_column(String(100))
+    grade: Mapped[Decimal] = mapped_column(Numeric(5, 2))
+
+
 class Input(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -249,7 +272,7 @@ class MasterlistRow(Input):
 
     @model_validator(mode="after")
     def validate_birth_date(self):
-        if self.birth_date and self.birth_date > date.today():
+        if self.birth_date and self.birth_date > _school_today():
             raise ValueError("Birth date cannot be in the future.")
         return self
 
@@ -291,6 +314,10 @@ class LockInput(Input):
     finals: list[FinalInput] | None = Field(default=None, min_length=1, max_length=100)
     general_average: GradeValue | None = None
     promotion_eligible: bool | None = None
+
+
+class ProvisionalFinalsInput(Input):
+    grades: list[FinalInput] = Field(max_length=100)
 
 
 class PromotionInput(Input):
@@ -356,7 +383,13 @@ def _sheet_model(model, row: SheetRow, values: dict, validation: SpreadsheetVali
     except ValidationError as exc:
         for error in exc.errors(include_url=False, include_context=False, include_input=False):
             field = ".".join(map(str, error["loc"])) or "row"
-            validation.add(row.number, field, error["msg"])
+            message = error["msg"]
+            if field == "lrn":
+                message = "Enter an LRN with exactly 12 digits."
+                lrn = values.get("lrn")
+                if isinstance(lrn, str) and lrn.isascii() and lrn.isdigit():
+                    message += f" This cell has {len(lrn)} digits."
+            validation.add(row.number, field, message, cell=row.cells.get(field) if row.cells else None)
         return None
 
 
@@ -405,6 +438,20 @@ def _enrollment_summary(enrollment: Enrollment, student: Student) -> dict:
     }
 
 
+def _school_today() -> date:
+    return datetime.now(ZoneInfo("Asia/Manila")).date()
+
+
+def _student_age(birth_date: date | None) -> int | None:
+    if birth_date is None:
+        return None
+    today = _school_today()
+    if birth_date > today:
+        return None
+    birthday_pending = (today.month, today.day) < (birth_date.month, birth_date.day)
+    return today.year - birth_date.year - int(birthday_pending)
+
+
 def enrollment_detail(db: Session, enrollment: Enrollment) -> dict:
     student = db.get(Student, enrollment.lrn)
     section = db.get(Section, enrollment.section_id)
@@ -434,6 +481,7 @@ def enrollment_detail(db: Session, enrollment: Enrollment) -> dict:
             "lrn": student.lrn, "full_name": student.full_name,
             **{name: getattr(student, name) for name in PROFILE_COLUMNS if name != "birth_date"},
             "birth_date": student.birth_date.isoformat() if student.birth_date else None,
+            "age": _student_age(student.birth_date),
         },
         "section": _section_view(section),
         "year": _year_view(year),
@@ -454,6 +502,10 @@ def enrollment_detail(db: Session, enrollment: Enrollment) -> dict:
             for item in monthly_attendance
         ],
         "finals": [{"subject": item.subject, "grade": float(item.grade)} for item in finals],
+        "provisional_finals": [
+            {"subject": item.subject, "grade": float(item.grade)}
+            for item in _provisional_finals(db, enrollment.id)
+        ] if not enrollment.locked else [],
         "general_average": (
             float(enrollment.general_average) if enrollment.general_average is not None else None
         ),
@@ -570,7 +622,7 @@ def _masterlist_workbook(id: int, rows):
             "Only Grade 7 may use 3 for term-3 onboarding.",
             "Optional profile fields fill the official forms. Use YYYY-MM-DD or an Excel date for birth_date.",
             "Use Female or Male for sex. Blank fields do not erase existing data.",
-            "Ask the registrar to correct existing identity details. Reuploading does not remove enrollments.",
+            "Ask the administrator to correct existing identity details. Reuploading does not remove enrollments.",
         ),
     )
 
@@ -609,14 +661,69 @@ def _by_lrn(db: Session, model, lrns: set[str], *conditions) -> dict:
 def import_masterlist(
     id: int, file: ExcelUpload, user: Staff, db: Db,
     start_term: Annotated[int | None, Query(ge=1, le=3)] = None,
+    detect_grades: bool = False,
 ):
     section = _section_for_user(db, user, id)
     if start_term == 2:
         raise HTTPException(422, "Use start_term 1 or 3.")
-    rows = read_xlsx(
-        file, MASTERLIST_COLUMNS[:2], MASTERLIST_COLUMNS[2:],
-        alternate=partial(read_masterlist, target=_ecr_class(db, section)),
+    target = _ecr_class(db, section)
+
+    def parse(workbook: Workbook):
+        roster = read_masterlist(workbook, target)
+        if roster is None:
+            return read_template_rows(workbook, MASTERLIST_COLUMNS[:2], MASTERLIST_COLUMNS[2:]), [], {}
+        return roster, grade_terms(workbook) if detect_grades else [], read_sf9_signatories(workbook)
+
+    rows, available_terms, signatories = read_workbook(file, parse)
+    result = _save_masterlist(db, user, section, rows, signatories, start_term)
+    return result | ({"grade_terms": available_terms} if available_terms else {})
+
+
+@router.post("/years/{id}/masterlist")
+def import_masterlist_by_workbook_section(id: int, file: ExcelUpload, user: Registrar, db: Db, detect_grades: bool = False):
+    year = db.get(SchoolYear, id)
+    if year is None:
+        raise HTTPException(404, "School year not found.")
+    def parse(workbook: Workbook):
+        target, roster = read_masterlist_for_year(workbook, year.name)
+        return target, roster, grade_terms(workbook) if detect_grades else [], read_sf9_signatories(workbook)
+
+    target, rows, available_terms, signatories = read_workbook(file, parse)
+    validation = SpreadsheetValidation(INPUT_SHEET)
+    data = _sheet_model(
+        SectionCreate, SheetRow(28, {}, INPUT_SHEET),
+        {"year_id": year.id, "grade_level": target.grade_level, "name": target.section}, validation,
     )
+    validation.raise_if_invalid()
+    name_key = data.name.casefold()
+    section = db.scalar(select(Section).where(
+        Section.year_id == year.id, Section.grade_level == data.grade_level, Section.name_key == name_key,
+    ))
+    section_created = section is None
+    if section is None:
+        section = Section(**data.model_dump(), name_key=name_key)
+    result = _save_masterlist(db, user, section, rows, signatories)
+    return result | {"section": _section_view(section), "section_created": section_created} | (
+        {"grade_terms": available_terms} if available_terms else {}
+    )
+
+
+def _save_sf9_signatories(db: Session, section_id: int, names: dict[str, str]) -> None:
+    if not names:
+        return
+    with db.no_autoflush:
+        signatories = db.get(SectionSf9Signatories, section_id)
+    if signatories is None:
+        db.add(SectionSf9Signatories(section_id=section_id, **names))
+    else:
+        for field, name in names.items():
+            setattr(signatories, field, name)
+
+
+def _save_masterlist(
+    db: Session, user: User, section: Section, rows: list[SheetRow],
+    signatories: dict[str, str], start_term: int | None = None,
+) -> dict:
     validation = SpreadsheetValidation(rows[0].sheet)
     records = {}
     for row in rows:
@@ -658,13 +765,15 @@ def import_masterlist(
                 if prior == value:
                     continue
                 if user.role != "registrar" and (prior is not None or (existing and existing.locked)):
-                    validation.add(number, name, "Ask the registrar to correct this learner's profile.")
+                    validation.add(number, name, "Ask the administrator to correct this learner's profile.")
                     continue
                 setattr(student, name, value)
                 changed_profiles.add(lrn)
     validation.raise_if_invalid()
 
     pending = [data for _, data, _ in records.values() if data.lrn not in enrolled]
+    if section.id is None:
+        db.add(section)
     db.add_all(
         Student(**data.model_dump(exclude={"start_term"}))
         for data in pending if data.lrn not in students
@@ -673,9 +782,10 @@ def import_masterlist(
         db.flush()
     except IntegrityError as exc:
         db.rollback()
-        raise HTTPException(409, "A learner record changed. Refresh and retry.") from exc
-    db.add_all(Enrollment(lrn=data.lrn, section_id=id, year_id=section.year_id, start_term=data.start_term)
+        raise HTTPException(409, "A section or learner record changed. Refresh and retry.") from exc
+    db.add_all(Enrollment(lrn=data.lrn, section_id=section.id, year_id=section.year_id, start_term=data.start_term)
                for data in pending)
+    _save_sf9_signatories(db, section.id, signatories)
     _commit(db)
     unchanged = len(enrolled) - len(changed_profiles.intersection(enrolled))
     result = {"created": len(pending), "unchanged": unchanged}
@@ -830,12 +940,45 @@ def edit_term(id: int, term: Term, data: TermInput, user: Staff, db: Db):
 @router.post("/sections/{id}/grades/import")
 def import_term(id: int, term: Annotated[int, Query(ge=1, le=3)], file: ExcelUpload, user: Staff, db: Db):
     section = _section_for_user(db, user, id)
-    rows = read_xlsx(
-        file, ("lrn", "subject", "grade"), ("full_name", "school_days", "days_present", "attendance_month"),
-        alternate=partial(read_term, target=_ecr_class(db, section), term=term),
-    )
+    target = _ecr_class(db, section)
+
+    def parse(workbook: Workbook) -> tuple[ParsedTerm, dict[str, str]]:
+        ecr_term = read_term(workbook, target, term)
+        if ecr_term is not None:
+            return ecr_term, read_sf9_signatories(workbook)
+        rows = read_template_rows(
+            workbook, ("lrn", "subject", "grade"), ("full_name", "school_days", "days_present", "attendance_month"),
+        )
+        return ParsedTerm(rows, []), {}
+
+    parsed, signatories = read_workbook(file, parse)
+    return _save_term_imports(db, id, {term: parsed}, signatories)[term]
+
+
+@router.post("/sections/{id}/grades/import-workbook")
+def import_grade_workbook(id: int, file: ExcelUpload, user: Staff, db: Db):
+    section = _section_for_user(db, user, id)
+    target = _ecr_class(db, section)
+
+    def parse(workbook: Workbook) -> tuple[dict[int, ParsedTerm], dict[str, str]]:
+        return read_grade_workbook(workbook, target), read_sf9_signatories(workbook)
+
+    terms, signatories = read_workbook(file, parse)
+    return {"terms": _save_term_imports(db, id, terms, signatories)}
+
+
+@dataclass
+class TermImport:
+    grades: dict[tuple[int, str], tuple[str, Decimal | None]]
+    attendance: dict[int, AttendanceInput]
+    monthly: dict[tuple[int, int], MonthlyAttendanceInput]
+    touched: set[int]
+
+
+def _validate_term(
+    db: Session, term: int, rows: list[SheetRow], enrolled: dict[str, tuple[Enrollment, str]],
+) -> TermImport:
     validation = SpreadsheetValidation(rows[0].sheet)
-    enrolled = {student.lrn: (record, student.full_name) for record, student in _class_records(db, id)}
     grade_edits = {}
     attendance_edits = {}
     monthly_edits = {}
@@ -905,20 +1048,33 @@ def import_term(id: int, term: Annotated[int, Query(ge=1, le=3)], file: ExcelUpl
     if not touched and not validation.error_count:
         validation.add(2, "row", "Enter at least one grade or attendance entry.")
     validation.raise_if_invalid()
+    return TermImport(grade_edits, attendance_edits, monthly_edits, touched)
 
-    for enrollment_id in sorted(touched):
+
+def _save_term_imports(
+    db: Session, section_id: int, terms: dict[int, ParsedTerm], signatories: dict[str, str],
+) -> dict[int, dict]:
+    enrolled = {student.lrn: (record, student.full_name) for record, student in _class_records(db, section_id)}
+    changes = {term: _validate_term(db, term, parsed.rows, enrolled) for term, parsed in terms.items()}
+    # Validate all terms before writing, and lock learners in one order across the whole workbook.
+    for enrollment_id in sorted(set().union(*(term.touched for term in changes.values()))):
         _write_enrollment(db, enrollment_id, locked=False)
-    for (enrollment_id, key), (subject, grade) in grade_edits.items():
-        _upsert_grade(db, enrollment_id, term, key, subject, grade)
-    for enrollment_id, attendance in attendance_edits.items():
-        _upsert_attendance(db, enrollment_id, term, attendance)
-    for (enrollment_id, _month), monthly_attendance in monthly_edits.items():
-        _upsert_month(db, enrollment_id, term, monthly_attendance)
+    results = {}
+    for term, edits in changes.items():
+        for (enrollment_id, key), (subject, grade) in edits.grades.items():
+            _upsert_grade(db, enrollment_id, term, key, subject, grade)
+        for enrollment_id, attendance in edits.attendance.items():
+            _upsert_attendance(db, enrollment_id, term, attendance)
+        for (enrollment_id, _month), monthly_attendance in edits.monthly.items():
+            _upsert_month(db, enrollment_id, term, monthly_attendance)
+        results[term] = {"students": len(edits.touched), "grades": len(edits.grades), "attendance": len(edits.attendance)}
+        if edits.monthly:
+            results[term]["monthly_attendance"] = len(edits.monthly)
+        if terms[term].skipped_heading_ranges:
+            results[term]["skipped_heading_ranges"] = terms[term].skipped_heading_ranges
+    _save_sf9_signatories(db, section_id, signatories)
     _commit(db)
-    result = {"students": len(touched), "grades": len(grade_edits), "attendance": len(attendance_edits)}
-    if monthly_edits:
-        result["monthly_attendance"] = len(monthly_edits)
-    return result
+    return results
 
 
 def _unique_subjects(grades: list[GradeInput] | list[FinalInput]) -> dict:
@@ -929,6 +1085,26 @@ def _unique_subjects(grades: list[GradeInput] | list[FinalInput]) -> dict:
             raise HTTPException(422, f"{subject} appears more than once.")
         result[key] = (subject, item.grade)
     return result
+
+
+def _provisional_finals(db: Session, enrollment_id: int):
+    return db.scalars(select(ProvisionalFinalGrade).where(
+        ProvisionalFinalGrade.enrollment_id == enrollment_id,
+    ).order_by(ProvisionalFinalGrade.subject_key))
+
+
+@router.put("/enrollments/{id}/provisional-finals")
+def save_provisional_finals(id: int, data: ProvisionalFinalsInput, user: Registrar, db: Db):
+    get_enrollment_for_user(db, user, id)
+    grades = _unique_subjects(data.grades)
+    _write_enrollment(db, id, locked=False)
+    db.execute(delete(ProvisionalFinalGrade).where(ProvisionalFinalGrade.enrollment_id == id))
+    db.add_all(
+        ProvisionalFinalGrade(enrollment_id=id, subject_key=key, subject=subject, grade=grade)
+        for key, (subject, grade) in grades.items()
+    )
+    _commit(db)
+    return {"provisional_finals": [{"subject": subject, "grade": float(grade)} for subject, grade in grades.values()]}
 
 
 def _store_finals(
@@ -961,20 +1137,23 @@ def lock_enrollment(id: int, user: Registrar, db: Db, data: Annotated[LockInput 
         if missing:
             raise HTTPException(422, f"Confirmed finals are missing for: {', '.join(sorted(missing))}.")
     else:
-        if record.start_term != 1:
+        grades = {item.subject_key: (item.subject, item.grade) for item in _provisional_finals(db, id)}
+        if record.start_term != 1 and not grades:
             raise HTTPException(422, "Term-3 onboarding requires confirmed final grades.")
-        if not terms:
+        if not terms and not grades:
             raise HTTPException(422, "Enter term grades or provide confirmed final grades.")
-        incomplete = sorted(
-            next(iter(items.values())).subject for items in terms.values() if len(items) != 3
-        )
+        incomplete = []
+        for key, items in terms.items():
+            if key in grades:
+                continue
+            if record.start_term == 1 and len(items) == 3:
+                grades[key] = (items[1].subject, sum(item.grade for item in items.values()) / 3)
+            else:
+                incomplete.append(next(iter(items.values())).subject)
         if incomplete:
-            raise HTTPException(422, f"Three term grades or a confirmed final are required for: {', '.join(incomplete)}.")
-        grades = {
-            key: (items[1].subject, sum(item.grade for item in items.values()) / 3)
-            for key, items in terms.items()
-        }
+            raise HTTPException(422, f"Enter confirmed final grades for: {', '.join(sorted(incomplete))}.")
     _store_finals(db, record, grades, data.general_average, data.promotion_eligible)
+    db.execute(delete(ProvisionalFinalGrade).where(ProvisionalFinalGrade.enrollment_id == id))
     _commit(db)
     return enrollment_detail(db, record)
 
