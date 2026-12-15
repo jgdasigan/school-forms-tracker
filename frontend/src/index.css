@@ -221,7 +221,7 @@ small { font-size: .79rem; }
 .quick-title { color: var(--muted); font-size: .78rem; font-weight: 670; }
 .quick-tile strong { font-size: 1.45rem; line-height: 1.15; letter-spacing: -.05em; }
 .quick-tile .muted { font-size: .79rem; }
-.dashboard-panels { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 14px; align-items: stretch; }
+.dashboard-panels { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: 14px; align-items: stretch; }
 .dashboard-panels:has(.empty-state:not([role="status"])) { flex: 1; }
 .dashboard-activity { display: flex; flex-direction: column; padding: 16px; }
 .dashboard-list { list-style: none; margin: 12px 0 0; padding: 0; }

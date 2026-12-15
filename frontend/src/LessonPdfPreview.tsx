@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { getDocument, GlobalWorkerOptions, type PDFDocumentProxy } from 'pdfjs-dist'
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
-import { ChevronLeft, ChevronRight } from 'lucide-react'
 
 GlobalWorkerOptions.workerSrc = workerUrl
 
@@ -39,74 +38,115 @@ export async function* pdfPrintPages(file: Blob, signal: AbortSignal) {
   }
 }
 
-export default function LessonPdfPreview({ file, thumbnail = false, zoom = 100 }: { file: Blob; thumbnail?: boolean; zoom?: number }) {
-  const [document, setDocument] = useState<PDFDocumentProxy>()
-  const [page, setPage] = useState(1)
-  const [renderedPage, setRenderedPage] = useState(0)
-  const [failed, setFailed] = useState(false)
+function PageCanvas({ pdf, page, thumbnail = false, zoom = 100, onMeasure }: {
+  pdf: PDFDocumentProxy; page: number; thumbnail?: boolean; zoom?: number; onMeasure?: (ratio: number) => void
+}) {
+  const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
   const canvas = useRef<HTMLCanvasElement>(null)
-  const viewportRef = useRef<HTMLDivElement>(null)
-
-  useEffect(() => {
-    let active = true
-    let loading: ReturnType<typeof getDocument> | undefined
-    void file.arrayBuffer().then(data => {
-      if (!active) return
-      loading = loadPdf(data)
-      return loading.promise.then(result => { if (active) setDocument(result) })
-    }).catch(() => { if (active) setFailed(true) })
-    return () => {
-      active = false
-      void loading?.destroy()
-    }
-  }, [file])
-
   useEffect(() => {
     const element = canvas.current
-    if (!document || !element) return
+    if (!element) return
     let active = true
     let rendering: ReturnType<Awaited<ReturnType<PDFDocumentProxy['getPage']>>['render']> | undefined
-    void document.getPage(page).then(pdfPage => {
+    void pdf.getPage(page).then(pdfPage => {
       if (!active) return
       const { width, height } = pdfPage.getViewport({ scale: 1 })
+      onMeasure?.(width / height)
       const scale = thumbnail ? Math.min(160 / width, 128 / height, 2)
         : Math.min(1000 * (zoom / 100) / width, 1450 * (zoom / 100) / height, 3)
       const viewport = pdfPage.getViewport({ scale })
       element.width = Math.ceil(viewport.width)
       element.height = Math.ceil(viewport.height)
       rendering = pdfPage.render({ canvas: element, viewport })
-      return rendering.promise.then(() => { if (active) setRenderedPage(page) })
-    }).catch(() => { if (active) setFailed(true) })
+      return rendering.promise.then(() => {
+        pdfPage.cleanup()
+        if (active) setStatus('ready')
+      })
+    }).catch(() => { if (active) setStatus('error') })
     return () => {
       active = false
       rendering?.cancel()
     }
-  }, [document, page, thumbnail, zoom])
+  }, [pdf, page, thumbnail, zoom, onMeasure])
 
-  if (thumbnail) return <canvas ref={canvas} hidden={failed || renderedPage !== 1} aria-hidden="true" />
+  return <>
+    <canvas ref={canvas} hidden={status !== 'ready'} role={thumbnail ? undefined : 'img'}
+      aria-hidden={thumbnail || undefined} aria-label={thumbnail ? undefined : `PDF preview, page ${page}`} />
+    {!thumbnail && status === 'error' && <p className="file-preview-page-error" role="alert">Couldn’t render page {page}. You can still download the PDF.</p>}
+  </>
+}
 
-  if (failed) return <p role="alert">This PDF couldn’t be previewed. You can still download it.</p>
-
-  function changePage(delta: number) {
-    viewportRef.current?.scrollTo(0, 0)
-    setPage(current => current + delta)
-  }
-
+function ScrollablePage({ pdf, page, ratio, zoom, visible }: {
+  pdf: PDFDocumentProxy; page: number; ratio: number; zoom: number; visible: boolean
+}) {
+  const [measuredRatio, setMeasuredRatio] = useState(ratio)
   return (
-    <div>
-      {document && document.numPages > 1 && <div className="file-preview-pager">
-        <button type="button" className="icon-button" aria-label="Previous PDF page" disabled={page === 1}
-          onClick={() => changePage(-1)}><ChevronLeft size={16} /></button>
-        <span aria-live="polite">Page {page} of {document.numPages}</span>
-        <button type="button" className="icon-button" aria-label="Next PDF page" disabled={page === document.numPages}
-          onClick={() => changePage(1)}><ChevronRight size={16} /></button>
-      </div>}
-      {renderedPage !== page && <p role="status">Rendering PDF page…</p>}
-      <div className="attachment-page-viewport" ref={viewportRef} role="region" aria-label="PDF page" tabIndex={0}>
-        <div className="attachment-page-surface" style={{ width: `${zoom}%` }}>
-          <canvas ref={canvas} hidden={renderedPage !== page} role="img" aria-label={`PDF preview, page ${page}`} />
-        </div>
+    <figure className="file-preview-pdf-page" data-pdf-page={page}>
+      <figcaption>Page {page} of {pdf.numPages}</figcaption>
+      <div className="file-preview-pdf-image" style={{ aspectRatio: measuredRatio }}>
+        {visible && <PageCanvas key={zoom} pdf={pdf} page={page} zoom={zoom} onMeasure={setMeasuredRatio} />}
+      </div>
+    </figure>
+  )
+}
+
+function PdfPages({ pdf, ratio, zoom }: { pdf: PDFDocumentProxy; ratio: number; zoom: number }) {
+  const viewport = useRef<HTMLDivElement>(null)
+  const [visiblePages, setVisiblePages] = useState(() => new Set([1]))
+  useEffect(() => {
+    const root = viewport.current
+    if (!root) return
+    const observer = new IntersectionObserver(entries => {
+      setVisiblePages(previous => {
+        const next = new Set(previous)
+        for (const entry of entries) {
+          const page = Number(entry.target.getAttribute('data-pdf-page'))
+          if (entry.isIntersecting) next.add(page)
+          else next.delete(page)
+        }
+        return next
+      })
+    }, { root, rootMargin: '350px 0px' })
+    root.querySelectorAll('[data-pdf-page]').forEach(element => observer.observe(element))
+    return () => observer.disconnect()
+  }, [pdf])
+  return (
+    <div className="attachment-page-viewport" ref={viewport} role="region" aria-label="PDF pages" tabIndex={0}>
+      <div className="attachment-page-surface file-preview-pdf-stack" style={{ width: `${zoom}%` }}>
+        {Array.from({ length: pdf.numPages }, (_, index) => {
+          const page = index + 1
+          return <ScrollablePage key={page} pdf={pdf} page={page} ratio={ratio} zoom={zoom} visible={visiblePages.has(page)} />
+        })}
       </div>
     </div>
   )
+}
+
+export default function LessonPdfPreview({ file, thumbnail = false, zoom = 100 }: { file: Blob; thumbnail?: boolean; zoom?: number }) {
+  const [loaded, setLoaded] = useState<{ file: Blob; pdf: PDFDocumentProxy; ratio: number }>()
+  const [failedFile, setFailedFile] = useState<Blob>()
+
+  useEffect(() => {
+    let active = true
+    let loading: ReturnType<typeof getDocument> | undefined
+    void file.arrayBuffer().then(async data => {
+      if (!active) return
+      loading = loadPdf(data)
+      const pdf = await loading.promise
+      if (!active) return
+      const firstPage = await pdf.getPage(1)
+      const { width, height } = firstPage.getViewport({ scale: 1 })
+      if (active) setLoaded({ file, pdf, ratio: width / height })
+    }).catch(() => { if (active) setFailedFile(file) })
+    return () => {
+      active = false
+      void loading?.destroy().catch(() => {})
+    }
+  }, [file])
+
+  const doc = loaded?.file === file ? loaded : undefined
+  if (thumbnail) return doc ? <PageCanvas pdf={doc.pdf} page={1} thumbnail /> : null
+  if (failedFile === file) return <p role="alert">This PDF couldn’t be previewed. You can still download it.</p>
+  if (!doc) return <p role="status">Loading PDF pages…</p>
+  return <PdfPages pdf={doc.pdf} ratio={doc.ratio} zoom={zoom} />
 }

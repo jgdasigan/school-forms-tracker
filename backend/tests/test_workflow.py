@@ -10,7 +10,7 @@ from reportlab.pdfgen import canvas
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
-from app import auth, main
+from app import auth, forms, main
 from app.db import get_db
 
 PASSWORD = "Only-for-RAPID-test-2026"
@@ -273,6 +273,119 @@ def _upload_ecr(client, route, headers, workbook):
     content = BytesIO()
     workbook.save(content)
     return client.post(route, headers=headers, files={"file": ("sample.xlsx", content.getvalue())})
+
+
+def test_ecr_attendance_import_is_independent_of_terms_and_drives_sf9(client):
+    admin = signed_in(client, REGISTRAR)
+    year = post(client, "years", admin, name="2026-2027", active=True)
+    section = post(client, "sections", admin, year_id=year["id"], name="Courage", grade_level=7)
+    base = f"sections/{section['id']}"
+    workbook = _ecr_workbook()
+    attendance = workbook.create_sheet("ATTENDANCE RECORD SUMMARY")
+    attendance["B116"] = "TOTAL NUMBER OF SCHOOL DAYS"
+    for col, month in enumerate("JUN JUL AUG SEP OCT NOV DEC JAN FEB MAR APR".split(), 6):
+        attendance.cell(12, col, month)
+        attendance.cell(116, col, month)
+    attendance["F117"], attendance["G117"], attendance["H117"] = 20, 19, 20
+    attendance["C14"] = """=IF('INPUT DATA'!L11="","",'INPUT DATA'!L11)"""
+    attendance["C65"] = "='INPUT DATA'!Q11"
+    attendance["F14"], attendance["G14"], attendance["G65"] = 18, 32, 0
+
+    upload = _upload_ecr(client, f"{base}/masterlist?detect_grades=true", admin, workbook)
+    assert upload.json()["attendance_available"] is True
+    enrollment = next(row["id"] for row in client.get(f"{base}/students", headers=admin).json() if row["lrn"] == "012345678901")
+    details = f"enrollments/{enrollment}"
+    empty = client.get(details, headers=admin).json()
+    assert not empty["workbook_attendance"]
+    assert empty["attendance_totals"] == {"school_days": 201, "days_present": None, "days_absent": None}
+    assert empty["attendance_by_month"]["4"] == {"month": 4, "school_days": 5}
+
+    invalid = _upload_ecr(client, f"{base}/grades/import?term=1", admin, workbook)
+    assert invalid.status_code == 422
+    issue = invalid.json()["detail"]
+    assert issue["code"] == "invalid_workbook_attendance"
+    assert issue["errors"][0]["cell"] == "G14"
+    assert "whole number from 0 to 31" in issue["errors"][0]["message"]
+    assert not client.get(details, headers=admin).json()["grades"]
+    grades_retry = _upload_ecr(client, f"{base}/grades/import?term=1&include_attendance=false", admin, workbook)
+    assert grades_retry.status_code == 200 and grades_retry.json()["grades"] > 0
+    assert "workbook_attendance" not in grades_retry.json()
+    grades_only = _upload_ecr(client, f"{base}/grades/import-workbook?include_attendance=false", admin, workbook)
+    assert grades_only.status_code == 200 and "workbook_attendance" not in grades_only.json()
+    assert not client.get(details, headers=admin).json()["workbook_attendance"]
+
+    attendance["G14"] = 20
+    assert client.put(f"{details}/terms/1", headers=admin, json={
+        "attendance": {"school_days": 60, "days_present": 56},
+    }).json()["attendance_totals"] == {"school_days": 60, "days_present": 56, "days_absent": 4}
+    attendance_only = _upload_ecr(client, f"{base}/grades/import-workbook?include_grades=false", admin, workbook)
+    assert attendance_only.json() == {"terms": {}, "workbook_attendance": 3}
+    assert client.get(details, headers=admin).json()["workbook_attendance"][1] == {
+        "month": 7, "school_days": 19, "days_present": 20, "days_absent": 0,
+    }
+    attendance["G14"] = 16
+    assert _upload_ecr(client, f"{base}/grades/import?term=2", admin, workbook).json()["workbook_attendance"] == 3
+    actual = client.get(details, headers=admin).json()
+    assert actual["workbook_attendance"] == [
+        {"month": 6, "school_days": 20, "days_present": 18, "days_absent": 2},
+        {"month": 7, "school_days": 19, "days_present": 16, "days_absent": 3},
+    ]
+    other = next(row["id"] for row in client.get(f"{base}/students", headers=admin).json() if row["id"] != enrollment)
+    assert client.get(f"enrollments/{other}", headers=admin).json()["workbook_attendance"][0]["days_present"] == 0
+    record = forms.record_view(actual)
+    assert record["attendance_by_term"]["1"]["school_days"] == 60
+    assert record["attendance_totals"] == {"school_days": 200, "days_present": 34, "days_absent": 5}
+    response = client.get(f"forms/sf9/{enrollment}", headers=admin)
+    assert response.status_code == 200
+    text = {line.strip() for line in PdfReader(BytesIO(response.content)).pages[0].extract_text().splitlines()}
+    assert {"200", "34", "5"}.issubset(text)
+
+    term_path = f"{details}/terms/1"
+    updated = client.put(term_path, headers=admin, json={
+        "monthly_attendance": [
+            {"month": 6, "school_days": 21, "days_present": 22},
+            {"month": 8, "school_days": 20, "days_present": 19},
+        ],
+    })
+    assert updated.status_code == 200
+    updated_record = forms.record_view(updated.json())
+    assert updated_record["attendance_by_month"]["6"]["days_present"] == 22
+    assert updated_record["attendance_by_month"]["6"]["days_absent"] == 0
+    assert updated_record["attendance_by_month"]["7"]["days_present"] == 16
+    assert updated_record["attendance_by_month"]["8"]["days_present"] == 19
+    assert updated_record["attendance_totals"] == {"school_days": 201, "days_present": 57, "days_absent": 4}
+    assert updated_record["attendance_by_term"]["1"] == {
+        "term": 1, "school_days": 41, "days_present": 41, "days_absent": 1,
+    }
+    assert updated.json()["grades"] == actual["grades"]
+    assert updated.json()["attendance"] == actual["attendance"]
+    schedule_only = client.put(term_path, headers=admin, json={
+        "monthly_attendance": [
+            {"month": 6, "school_days": 21},
+            {"month": 8, "school_days": 22},
+        ],
+    })
+    assert schedule_only.status_code == 200
+    schedule = schedule_only.json()
+    assert schedule["attendance_by_month"]["6"]["days_present"] == 18
+    assert schedule["attendance_by_month"]["8"]["days_present"] is None
+    assert schedule["attendance_totals"] == {"school_days": 203, "days_present": 34, "days_absent": 6}
+    assert schedule["attendance_by_term"]["1"] == {
+        "term": 1, "school_days": 43, "days_present": None, "days_absent": None,
+    }
+    cleared = client.put(term_path, headers=admin, json={"monthly_attendance": []})
+    assert cleared.status_code == 200
+    assert forms.record_view(cleared.json())["attendance_totals"] == record["attendance_totals"]
+
+    for term in (1, 2, 3):
+        del workbook[f"TERM {term} SUMMARY"]
+    imported = _upload_ecr(client, f"{base}/grades/import?term=3", admin, workbook)
+    assert imported.json() == {"students": 0, "grades": 0, "attendance": 0, "workbook_attendance": 3}
+
+    assert post(client, f"{details}/lock", admin)["locked"]
+    rejected = _upload_ecr(client, f"{base}/grades/import-workbook?include_grades=false", admin, workbook)
+    assert rejected.status_code == 422
+    assert rejected.json()["detail"]["error_count"] == 1
 
 
 def test_ecr_masterlist_infers_section_atomically_for_registrar(client):

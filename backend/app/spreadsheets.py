@@ -52,12 +52,15 @@ class SpreadsheetValidation:
         self.error_count += other.error_count
         self.issues.extend(other.issues[:100 - len(self.issues)])
 
-    def raise_if_invalid(self) -> None:
+    def raise_if_invalid(
+        self, message: str = "No rows were imported. Correct the workbook and upload it again.", *, code: str | None = None,
+    ) -> None:
         if self.error_count:
             raise HTTPException(
                 status_code=422,
                 detail={
-                    "message": "No rows were imported. Correct the workbook and upload it again.",
+                    "message": message,
+                    **({"code": code} if code else {}),
                     "error_count": self.error_count,
                     "errors": [
                         {key: value for key, value in asdict(issue).items() if value is not None}

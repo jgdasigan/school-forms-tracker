@@ -13,6 +13,8 @@ FIRST_LEARNER_ROW = 11
 LAST_LEARNER_ROW = 60
 CLASS_FIELDS = ((18, "school_year"), (27, "grade_level"), (28, "section"))
 TERM_SHEETS = {term: f"TERM {term} SUMMARY" for term in (1, 2, 3)}
+ATTENDANCE_SHEET = "ATTENDANCE RECORD SUMMARY"
+ATTENDANCE_MONTHS = tuple(zip((6, 7, 8, 9, 10, 11, 12, 1, 2, 3, 4), "jun jul aug sep oct nov dec jan feb mar apr".split(), strict=True))
 SUBJECT_COLUMNS = (
     "Filipino", "English", "Mathematics", "Science", "Araling Panlipunan",
     "Values Education", "Technology and Livelihood Education",
@@ -50,6 +52,15 @@ def _source_cell(formula: object) -> str | None:
     # Resolve only the ECR's fixed lookup, without running any workbook formula.
     guarded = re.fullmatch(rf'=IF\({INPUT_REFERENCE}="","",\'INPUT DATA\'!(?P=cell)\)', normalized)
     return guarded["cell"] if guarded else None
+
+
+def _linked_identity(roster: dict[str, SheetRow], name_ref: str | None, lrn_ref: str | None) -> dict | None:
+    learner = roster.get(lrn_ref) if lrn_ref else None
+    name_column = {"M": "L", "R": "Q"}.get(lrn_ref[0]) if lrn_ref else None
+    if not learner or not name_column or name_ref != f"{name_column}{lrn_ref[1:]}":
+        return None
+    identity = {field: learner.values.get(field) for field in ("lrn", "full_name")}
+    return identity if all(identity.values()) else None
 
 
 def _input_sheet(workbook: Workbook, validation: SpreadsheetValidation) -> list[tuple]:
@@ -194,6 +205,69 @@ def grade_terms(workbook: Workbook) -> list[int]:
     ]
 
 
+def has_attendance(workbook: Workbook) -> bool:
+    return ATTENDANCE_SHEET in workbook.sheetnames and any(
+        any(_text(value) for value in row)
+        for row in workbook[ATTENDANCE_SHEET].iter_rows(
+            min_row=14, max_row=114, min_col=6, max_col=16, values_only=True,
+        )
+    )
+
+
+def read_attendance(workbook: Workbook, target: EcrClass) -> list[SheetRow]:
+    if not has_attendance(workbook):
+        return []
+    sheet = workbook[ATTENDANCE_SHEET]
+    validation = SpreadsheetValidation(ATTENDANCE_SHEET)
+    if (
+        _text(sheet["B116"].value) != "total number of school days"
+        or any(_text(sheet.cell(row, col).value)[:3] != name
+               for row in (12, 116) for col, (_, name) in enumerate(ATTENDANCE_MONTHS, 6))
+    ):
+        validation.add(12, "months", "Use the attendance summary with June–April in columns F–P and school days in row 117.")
+    validation.raise_if_invalid(
+        "The attendance sheet layout wasn’t recognized. Use the original ATTENDANCE RECORD SUMMARY sheet.",
+        code="invalid_workbook_attendance",
+    )
+    roster = _roster(workbook, target)
+    school_days = next(
+        sheet.iter_rows(min_row=117, max_row=117, min_col=6, max_col=16, values_only=True),
+        (None,) * len(ATTENDANCE_MONTHS),
+    )
+    result = []
+    seen = set()
+    invalid_totals = set()
+    for number, row in enumerate(sheet.iter_rows(min_row=14, max_row=114, max_col=16, values_only=True), 14):
+        if not any(_text(value) for value in row[5:16]):
+            continue
+        name_ref = _source_cell(row[2])
+        lrn_column = {"L": "M", "Q": "R"}.get(name_ref[0]) if name_ref else None
+        lrn_ref = f"{lrn_column}{name_ref[1:]}" if lrn_column else None
+        identity = _linked_identity(roster, name_ref, lrn_ref)
+        if identity is None or lrn_ref in seen:
+            validation.add(number, "learner", "Use one attendance row per learner, linked to their name in INPUT DATA.", cell=f"C{number}")
+            continue
+        seen.add(lrn_ref)
+        for col, ((month, month_name), days, present) in enumerate(zip(ATTENDANCE_MONTHS, school_days, row[5:16], strict=True), 6):
+            if not _text(present):
+                continue
+            column = get_column_letter(col)
+            if type(days) is not int or not 0 <= days <= 31:
+                if col not in invalid_totals:
+                    validation.add(117, month_name, "Enter the number of school days as a whole number from 0 to 31.", cell=f"{column}117")
+                    invalid_totals.add(col)
+                continue
+            if type(present) is not int or not 0 <= present <= 31:
+                validation.add(number, month_name, "Enter days present as a whole number from 0 to 31.", cell=f"{column}{number}")
+                continue
+            result.append(SheetRow(number, identity | {"month": month, "school_days": days, "days_present": present}, ATTENDANCE_SHEET))
+    validation.raise_if_invalid(
+        "Attendance needs corrections before import. Compare the entries with your attendance records and the monthly school days in row 117.",
+        code="invalid_workbook_attendance",
+    )
+    return result
+
+
 def read_grade_workbook(workbook: Workbook, target: EcrClass) -> dict[int, ParsedTerm]:
     validation = SpreadsheetValidation(INPUT_SHEET)
     if INPUT_SHEET not in workbook.sheetnames:
@@ -254,19 +328,14 @@ def _term_rows(
             continue
         lrn_ref = _source_cell(row[5].value)
         name_ref = _source_cell(row[2].value)
-        name_column = {"M": "L", "R": "Q"}.get(lrn_ref[0]) if lrn_ref else None
-        learner = roster.get(lrn_ref) if lrn_ref else None
-        if (
-            not learner or not name_column or name_ref != f"{name_column}{lrn_ref[1:]}"
-            or not all(learner.values.get(field) for field in ("lrn", "full_name"))
-        ):
+        identity = _linked_identity(roster, name_ref, lrn_ref)
+        if identity is None:
             validation.add(number, "lrn", "Grades must be on a learner row with matching name and LRN links to INPUT DATA.")
             continue
         if lrn_ref in seen:
             validation.add(number, "lrn", "Use one grade row per learner in the term summary.")
             continue
         seen.add(lrn_ref)
-        identity = {field: learner.values[field] for field in ("lrn", "full_name") if field in learner.values}
         for subject, cell in zip(SUBJECT_COLUMNS, row[10:17], strict=True):
             if cell.data_type in {"f", "e"}:
                 validation.add(number, subject, "Enter a grade instead of a formula or Excel error.")

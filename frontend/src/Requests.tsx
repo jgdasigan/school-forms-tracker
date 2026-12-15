@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useId, useState, type FormEvent } from 'react'
-import { ArrowDownToLine, ArrowLeft, ArrowRight, CheckCircle2, ClipboardList, FileText, Plus, Search } from 'lucide-react'
-import { api, download } from './api'
+import { ArrowLeft, ArrowRight, CheckCircle2, ClipboardList, Eye, FileText, Plus, Search } from 'lucide-react'
+import { api, apiBlob } from './api'
+import { FilePreviewModal } from './components/FilePreviewModal'
 import { Modal } from './components/Modal'
 import { Dropdown } from './components/Pickers'
 import { sf10ReviewTarget } from './sf10Review'
@@ -175,6 +176,7 @@ function Ticket({ item, onBack, onUpdate }: { item: RequestItem; onBack: () => v
   const [recipient, setRecipient] = useState('')
   const [busy, setBusy] = useState(false)
   const [sf10Review, setSf10Review] = useState<{ enrollmentId?: number }>()
+  const [preview, setPreview] = useState<{ blob: Blob }>()
   useEffect(() => {
     const controller = new AbortController()
     api<EventItem[]>(`/requests/${item.id}/history`, { signal: controller.signal }).then(setHistory).catch((issue: Error) => {
@@ -189,11 +191,15 @@ function Ticket({ item, onBack, onUpdate }: { item: RequestItem; onBack: () => v
     try { await action() } catch (issue) { setError((issue as Error).message) } finally { setBusy(false) }
   }
 
-  const downloadPdf = () => download(`/requests/${item.id}/pdf`, `SF10-${item.ticket}.pdf`)
-  function downloadTicket() {
+  async function openPdfPreview() {
+    const blob = await apiBlob(`/requests/${item.id}/pdf`)
+    setPreview({ blob })
+  }
+
+  function previewTicket() {
     void run(async () => {
       try {
-        await downloadPdf()
+        await openPdfPreview()
       } catch (issue) {
         const review = sf10ReviewTarget(issue)
         if (!review) throw issue
@@ -229,11 +235,15 @@ function Ticket({ item, onBack, onUpdate }: { item: RequestItem; onBack: () => v
         <div><dt>Intake</dt><dd>{item.source} · {localDate(item.created_at)}</dd></div>
         <div className="full-field"><dt>Purpose</dt><dd>{item.purpose}</dd></div>
       </dl>
-      <button className="button secondary" disabled={busy} onClick={downloadTicket}><ArrowDownToLine size={16} /> Download SF10 PDF</button>
+      <button className="button secondary" type="button" aria-haspopup="dialog" disabled={busy} onClick={previewTicket}>
+        <Eye size={16} aria-hidden="true" /> Preview SF10 PDF
+      </button>
       {sf10Review && <Suspense fallback={<p className="muted" role="status">Opening grade review…</p>}>
         <Sf10ReviewDialog enrollmentId={sf10Review.enrollmentId} learnerName={item.full_name}
-          onClose={() => setSf10Review(undefined)} downloadPdf={downloadPdf} />
+          onClose={() => setSf10Review(undefined)} openPdfPreview={openPdfPreview} />
       </Suspense>}
+      {preview && <FilePreviewModal title="SF10 preview" name={`SF10-${item.ticket}.pdf`}
+        mime="application/pdf" file={preview} onClose={() => setPreview(undefined)} />}
       {nextStatuses[item.status].length > 0 && (
         <form className="ticket-update" onSubmit={update}>
           <Dropdown label="Move request to" value={target} onChange={value => setTarget(value as Status | '')}

@@ -44,24 +44,26 @@ export function FilePreviewModal({
   return (
     <Modal title={title} description={name} onClose={onClose} className={visual ? 'attachment-preview-modal' : undefined}
       footer={<>
-        <button type="button" className="button secondary" disabled={downloading || (!file && !onDownload)}
-          onClick={onDownload ?? (() => { if (file) downloadBlob(file.blob, name) })}>
-          <Download size={16} aria-hidden="true" /> {downloading ? 'Downloading…' : 'Download'}
-        </button>
-        {visual && <button type="button" className="button primary" disabled={!file || printing}
-          aria-busy={printing} onClick={() => void printFile()}>
-          <Printer size={16} aria-hidden="true" /> {printing ? 'Preparing print…' : 'Print'}
-        </button>}
-      </>}>
-      <div className="attachment-preview">
         {visual && file && <div className="attachment-zoom" role="group" aria-label="Preview zoom">
-          <button type="button" className="icon-button" aria-label="Zoom out" disabled={zoom === zoomLimits.min}
+          <button type="button" aria-label="Zoom out" disabled={zoom === zoomLimits.min}
             onClick={() => setZoom(value => Math.max(zoomLimits.min, value - zoomLimits.step))}><Minus size={16} aria-hidden="true" /></button>
-          <button type="button" className="button text" title="Reset zoom" aria-label={`Reset zoom, currently ${zoom}%`}
+          <button type="button" className="attachment-zoom-level" title="Reset zoom" aria-label={`Reset zoom, currently ${zoom}%`}
             onClick={() => setZoom(100)}>{zoom}%</button>
-          <button type="button" className="icon-button" aria-label="Zoom in" disabled={zoom === zoomLimits.max}
+          <button type="button" aria-label="Zoom in" disabled={zoom === zoomLimits.max}
             onClick={() => setZoom(value => Math.min(zoomLimits.max, value + zoomLimits.step))}><Plus size={16} aria-hidden="true" /></button>
         </div>}
+        <div className="attachment-preview-actions">
+          <button type="button" className="button secondary" disabled={downloading || (!file && !onDownload)}
+            onClick={onDownload ?? (() => { if (file) downloadBlob(file.blob, name) })}>
+            <Download size={16} aria-hidden="true" /> {downloading ? 'Downloading…' : 'Download'}
+          </button>
+          {visual && <button type="button" className="button primary" disabled={!file || printing}
+            aria-busy={printing} onClick={() => void printFile()}>
+            <Printer size={16} aria-hidden="true" /> {printing ? 'Preparing print…' : 'Print'}
+          </button>}
+        </div>
+      </>}>
+      <div className="attachment-preview">
         {!visual ? <p>Preview isn’t available for this file type. Download the file to open it.</p>
           : loadError ? <p className="notice error" role="alert">{loadError}</p>
           : !file ? <p role="status">Loading preview…</p>

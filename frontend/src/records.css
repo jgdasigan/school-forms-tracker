@@ -733,6 +733,9 @@ details.rr-setup-disclosure > div { padding: .25rem .75rem .65rem; }
   white-space: pre-line;
 }
 
+.rr-notice-details { margin-top: .35rem; }
+.rr-notice-details summary { cursor: pointer; }
+
 .rr-notice ul {
   max-height: 14rem;
   overflow: auto;
@@ -823,13 +826,14 @@ details.rr-setup-disclosure > div { padding: .25rem .75rem .65rem; }
 }
 
 .rr-grades--removable :is(.rr-grade-labels, .rr-grade-row) {
-  grid-template-columns: minmax(0, 1fr) minmax(54px, 74px) 32px;
+  grid-template-columns: minmax(0, 1fr) minmax(54px, 74px) 26px;
 }
 
 .rr-grade-remove {
   align-self: center;
-  justify-content: center;
   color: var(--rr-muted);
+  min-height: 26px;
+  padding: 0;
 }
 
 .rr-grade-actions {
@@ -839,6 +843,9 @@ details.rr-setup-disclosure > div { padding: .25rem .75rem .65rem; }
   justify-content: space-between;
   width: 100%;
 }
+
+.rr-grade-heading { align-items: center; display: inline-flex; gap: 2px; }
+.rr-subject-table th:last-child { width: 6rem; }
 
 .rr-grade-labels {
   color: var(--rr-muted);
@@ -890,7 +897,6 @@ details.rr-setup-disclosure > div { padding: .25rem .75rem .65rem; }
 }
 
 .rr-term-summary > div {
-  background: var(--rr-tinted);
   border-radius: var(--radius-small);
   font-size: .8rem;
   padding: 9px 7px;
@@ -959,6 +965,72 @@ details.rr-setup-disclosure > div { padding: .25rem .75rem .65rem; }
 .rr-disclosure[open] summary {
   margin-bottom: 12px;
 }
+
+.rr-attendance-section {
+  display: grid;
+  gap: 12px;
+  border-top: 1px solid var(--rr-line);
+  padding-top: 16px;
+}
+
+.rr-save-actions { justify-content: flex-end; }
+.rr-attendance-section h3 { font-size: .96rem; }
+.rr-attendance-totals {
+  display: grid;
+  gap: .45rem;
+  padding: .65rem .75rem;
+  border-radius: var(--radius-control);
+  background: var(--rr-tinted);
+  font-size: .82rem;
+}
+.rr-term-summary > div,
+.rr-attendance-totals--annual {
+  background: color-mix(in srgb, var(--rr-soft) 68%, var(--rr-surface));
+}
+.rr-attendance-totals p,
+.rr-attendance-totals dd { font-weight: 700; }
+.rr-attendance-totals dl {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: .5rem;
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+.rr-attendance-totals dt { color: var(--rr-muted); }
+.rr-attendance-totals dd { margin: 0; }
+.rr-attendance-dialog .rr-table { table-layout: fixed; }
+.rr-attendance-table :is(th, td) { padding: .35rem .3rem; }
+.rr-attendance-table input { width: 100%; }
+.rr-attendance-input,
+.rr-attendance-value {
+  align-items: center;
+  gap: .5rem;
+}
+.rr-attendance-input {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) .4rem;
+}
+.rr-attendance-value { display: inline-flex; }
+.rr-attendance-dot {
+  display: inline-block;
+  inline-size: .4rem;
+  block-size: .4rem;
+  flex: none;
+  border-radius: 50%;
+  background: light-dark(#c98a16, #f7bd4c);
+}
+.rr-page .rr-attendance-legend {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  margin: .75rem 0 .25rem;
+  color: var(--rr-muted);
+  font-size: .72rem;
+  line-height: 1.3;
+}
+.rr-attendance-disclosure .rr-attendance-description { margin-bottom: .65rem; }
+.rr-attendance-disclosure > .rr-attendance-totals { margin-top: .75rem; }
+.rr-attendance-dialog .modal-footer .rr-notice { flex-basis: 100%; }
 
 @media (max-width: 1050px) {
   .rr-roster-layout--selected {

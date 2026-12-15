@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import {
   ArrowDownToLine, ArrowRight, ArrowUpRight, BookOpen, CalendarDays, CheckCircle2, ChevronLeft, ChevronRight,
-  CircleAlert, ClipboardList, FileSpreadsheet, Files, GraduationCap, ListChecks,
+  CircleAlert, ClipboardList, Eye, FileSpreadsheet, Files, GraduationCap, ListChecks,
   LockKeyhole, Pencil, Plus, Search, Settings2, Upload, UserRoundPlus, UsersRound, X,
 } from 'lucide-react'
 import { ApiError, api, apiBlob, download, staffRoleLabels, type User } from './api'
@@ -17,8 +17,10 @@ type Section = { id: number; year_id: number; grade_level: number; name: string;
 type Student = { id: number; lrn: string; full_name: string; status: string; locked: boolean; start_term: number }
 type FinalGrade = { subject: string; grade: number }
 type Grade = FinalGrade & { term: number }
-type Attendance = { term: number; school_days: number; days_present: number }
-type MonthlyAttendance = Attendance & { month: number }
+type AttendanceTotals = { school_days: number; days_present: number | null; days_absent: number | null }
+type Attendance = { term: number; school_days: number; days_present: number; days_absent: number }
+type WorkbookAttendance = Omit<Attendance, 'term'> & { month: number }
+type MonthlyAttendance = AttendanceTotals & { month: number; term: number }
 type StudentDetail = Student & {
   student?: { sex: string | null; birth_date: string | null; age?: number | null }
   section: Section
@@ -26,14 +28,19 @@ type StudentDetail = Student & {
   grades: Grade[]
   attendance: Attendance[]
   monthly_attendance: MonthlyAttendance[]
+  workbook_attendance?: WorkbookAttendance[]
+  attendance_totals: AttendanceTotals
+  attendance_by_month: Partial<Record<number, { school_days: number; days_present?: number | null; days_absent?: number | null }>>
+  attendance_by_term: Partial<Record<number, AttendanceTotals>>
+  default_school_days_by_month: Partial<Record<number, number>>
   finals: FinalGrade[]
   provisional_finals?: FinalGrade[]
   general_average: number | null
   promotion_eligible: boolean | null
 }
-type GradeDraft = { subject: string; grade: string; fixed?: boolean }
-type GradeImportResult = { students: number; grades: number; attendance: number; monthly_attendance?: number }
-type Notice = { kind: 'success' | 'error'; message: string; details?: string[] }
+type GradeDraft = { id: number; subject: string; grade: string; fixed?: boolean }
+type GradeImportResult = { students: number; grades: number; attendance: number; monthly_attendance?: number; workbook_attendance?: number }
+type Notice = { kind: 'success' | 'error'; message: string; details?: string[]; more?: string }
 type FormType = 'sf9' | 'sf10'
 
 const sectionChoices = (sections: Section[]) => sections.map(({ id, grade_level, name }) => ({ value: id, label: `Grade ${grade_level} – ${name}` }))
@@ -55,6 +62,7 @@ const monthFormat = new Intl.DateTimeFormat('en-PH', { month: 'long', timeZone: 
 const months = Array.from({ length: 12 }, (_, index) => ({
   month: index + 1, name: monthFormat.format(new Date(Date.UTC(2026, index, 1))),
 }))
+const schoolYearMonths = [...months.slice(5), ...months.slice(0, 5)]
 const gradeLevels = [7, 8, 9, 10]
 const subjects = [
   'Filipino', 'English', 'Mathematics', 'Science', 'Araling Panlipunan',
@@ -72,6 +80,11 @@ function errorText(error: unknown) {
   return error instanceof Error ? error.message : 'Something went wrong. Please try again.'
 }
 
+function isAttendanceImportError(error: unknown) {
+  return error instanceof ApiError && error.detail != null && typeof error.detail === 'object'
+    && 'code' in error.detail && error.detail.code === 'invalid_workbook_attendance'
+}
+
 function failure(error: unknown): Notice {
   if (error instanceof ApiError && error.detail && typeof error.detail === 'object' && 'errors' in error.detail) {
     const report = error.detail as { message?: string; error_count?: number; errors: { row: number; field: string; message: string; sheet?: string; cell?: string }[] }
@@ -81,7 +94,16 @@ function failure(error: unknown): Notice {
         const label = field === 'lrn' ? 'LRN' : field.replaceAll('_', ' ')
         return `${sheet ? `${sheet} · ` : ''}${location} · ${label}: ${message}`
       })
-      const unlisted = (report.error_count ?? details.length) - details.length
+      const count = report.error_count ?? details.length
+      if (isAttendanceImportError(error)) {
+        return {
+          kind: 'error',
+          message: report.message ?? 'Attendance needs corrections before import.',
+          details: details.slice(0, 5),
+          more: count > 5 ? `Show examples (${count} issues found)` : `Show ${count === 1 ? 'the affected cell' : 'affected cells'}`,
+        }
+      }
+      const unlisted = count - details.length
       if (unlisted > 0) details.push(`${unlisted} additional errors were not listed.`)
       return { kind: 'error', message: report.message ?? 'The workbook could not be imported.', details }
     }
@@ -135,7 +157,7 @@ function useAction() {
       setPending(undefined)
     }
   }
-  return { notice, pending, run, clearNotice: () => setNotice(undefined) }
+  return { notice, pending, run, setNotice, clearNotice: () => setNotice(undefined) }
 }
 
 function successful(message: string): Notice { return { kind: 'success', message } }
@@ -143,12 +165,13 @@ function successful(message: string): Notice { return { kind: 'success', message
 function NoticeBox({ notice }: { notice?: Notice }) {
   if (!notice) return null
   const Icon = notice.kind === 'error' ? CircleAlert : CheckCircle2
+  const details = notice.details?.length ? <ul>{notice.details.map((message, index) => <li key={`${index}-${message}`}>{message}</li>)}</ul> : null
   return (
     <div className={`rr-notice rr-notice--${notice.kind}`} role={notice.kind === 'error' ? 'alert' : 'status'}>
       <Icon aria-hidden="true" size={18} />
       <div>
         <strong>{notice.message}</strong>
-        {Boolean(notice.details?.length) && <ul>{notice.details?.map((message, index) => <li key={`${index}-${message}`}>{message}</li>)}</ul>}
+        {details && (notice.more ? <details className="rr-notice-details"><summary>{notice.more}</summary>{details}</details> : details)}
       </div>
     </div>
   )
@@ -190,9 +213,11 @@ function Empty({ title, children, standalone = false }: { title: string; childre
   )
 }
 
-function UploadButton({ label, busy, onFile }: { label: string; busy: boolean; onFile: (file: File) => void }) {
+function UploadButton({ label, busy, onFile, variant = 'primary' }: {
+  label: string; busy: boolean; onFile: (file: File) => void; variant?: 'primary' | 'secondary'
+}) {
   return (
-    <label className={`rr-button rr-upload${busy ? ' rr-button--disabled' : ''}`}>
+    <label className={`rr-button rr-upload${variant === 'secondary' ? ' rr-button--secondary' : ''}${busy ? ' rr-button--disabled' : ''}`}>
       <Upload size={16} aria-hidden="true" /> {label}
       <input type="file" accept=".xlsx" disabled={busy} onChange={(event) => {
         const file = event.currentTarget.files?.[0]
@@ -325,11 +350,14 @@ function StudentList({ students, selected, onSelect, promotion, paginate }: {
   )
 }
 
-type WorkbookFollowup = { file: File; sectionId: number; terms: number[]; masterlistNotice: Notice; gradesSaved?: boolean }
+type WorkbookFollowup = {
+  file: File; sectionId: number; terms: number[]; attendanceAvailable: boolean
+  masterlistNotice: Notice; gradesSaved?: boolean; attendanceSaved?: boolean
+}
 
-function MasterlistActions({ section, workbookYear, onSection, onGradeTerms, refresh, action }: {
+function MasterlistActions({ section, workbookYear, onSection, onWorkbookContents, refresh, action }: {
   section?: Section; workbookYear?: Year; onSection: (id: number) => void
-  onGradeTerms: (workbook: WorkbookFollowup) => void; refresh: () => void; action: SetupAction
+  onWorkbookContents: (workbook: WorkbookFollowup) => void; refresh: () => void; action: SetupAction
 }) {
   const busy = Boolean(action.pending)
   const sectionPath = section && `/sections/${section.id}`
@@ -349,15 +377,18 @@ function MasterlistActions({ section, workbookYear, onSection, onGradeTerms, ref
       </>} */}
       <UploadButton label="Upload Excel" busy={busy} onFile={file => void action.run('importing', async () => {
         const result = await api<{
-          created: number; unchanged: number; profiles_updated?: number; section?: Section; section_created?: boolean; grade_terms?: number[]
+          created: number; unchanged: number; profiles_updated?: number; section?: Section
+          section_created?: boolean; grade_terms?: number[]; attendance_available?: boolean
         }>(`${uploadPath}?detect_grades=true`, { method: 'POST', body: fileBody(file) })
         if (result.section) onSection(result.section.id)
         refresh()
         const sectionId = result.section?.id ?? section?.id
         const destination = result.section ? `${result.section_created ? 'Created' : 'Used'} Grade ${result.section.grade_level} · ${result.section.name}. ` : ''
         const notice = successful(`${destination}Masterlist imported: ${result.created} added, ${result.unchanged} unchanged.${result.profiles_updated ? ` ${result.profiles_updated} learner profiles updated.` : ''}`)
-        if (sectionId !== undefined && result.grade_terms?.length) {
-          onGradeTerms({ file, sectionId, terms: result.grade_terms, masterlistNotice: notice })
+        if (sectionId !== undefined && (result.grade_terms?.length || result.attendance_available)) {
+          onWorkbookContents({
+            file, sectionId, terms: result.grade_terms ?? [], attendanceAvailable: Boolean(result.attendance_available), masterlistNotice: notice,
+          })
         }
         return notice
       })} />
@@ -373,27 +404,53 @@ function GradeWorkspace({ section, filters, refresh, children }: {
   const { term } = selection
   const action = useAction()
   const busy = Boolean(action.pending)
+  const [gradeRetry, setGradeRetry] = useState<{ file: File; sectionId: number; term: number }>()
   const path = section && `/sections/${section.id}`
+  function uploadGrades(file: File, includeAttendance = true) {
+    if (!section || !path) return
+    setGradeRetry(undefined)
+    void action.run('importing', async () => {
+      try {
+        const result = await api<GradeImportResult>(
+          `${path}/grades/import?term=${term}${includeAttendance ? '' : '&include_attendance=false'}`,
+          { method: 'POST', body: fileBody(file) },
+        )
+        refresh()
+        const messages = []
+        if (result.students) {
+          const attendanceEntries = result.attendance + (result.monthly_attendance ?? 0)
+          messages.push(`Term ${term} saved: ${result.grades} grades${includeAttendance ? ` and ${attendanceEntries} attendance entries` : ''} for ${result.students} learners.`)
+        }
+        if (!includeAttendance) messages.push('Workbook attendance was not imported.')
+        if (result.workbook_attendance) messages.push(`School-year attendance saved: ${result.workbook_attendance} learner-month entries.`)
+        return successful(messages.join(' '))
+      } catch (error) {
+        if (includeAttendance && isAttendanceImportError(error)) setGradeRetry({ file, sectionId: section.id, term })
+        throw error
+      }
+    })
+  }
+
   return (
     <>
       <header className="panel rr-selectors rr-grade-selectors">
         {filters}
         <Dropdown className="rr-term-picker" label={<><ClipboardList size={16} aria-hidden="true" /> Term</>}
-          value={term} disabled={!section || busy} onChange={value => setSelection({ sectionId: section?.id, term: Number(value) })}
+          value={term} disabled={!section || busy} onChange={value => {
+            setSelection({ sectionId: section?.id, term: Number(value) })
+            setGradeRetry(undefined)
+            action.clearNotice()
+          }}
           options={terms.map(value => ({ value, label: `Term ${value}` }))} />
         <div className="rr-header-tools">
-          <UploadButton label="Upload grades and attendance" busy={!path || busy} onFile={file => void action.run('importing', async () => {
-            if (!path) return
-            const result = await api<GradeImportResult>(
-              `${path}/grades/import?term=${term}`, { method: 'POST', body: fileBody(file) },
-            )
-            refresh()
-            return successful(
-              `Term ${term} saved: ${result.grades} grades and ${result.attendance + (result.monthly_attendance ?? 0)} attendance entries for ${result.students} learners.`,
-            )
-          })} />
+          <UploadButton label="Upload grades and attendance" variant="secondary" busy={!path || busy} onFile={uploadGrades} />
         </div>
       </header>
+      <NoticeBox notice={action.notice} />
+      {gradeRetry && gradeRetry.sectionId === section?.id && gradeRetry.term === term && (
+        <div><button type="button" className="rr-button rr-button--secondary" disabled={busy}
+          onClick={() => uploadGrades(gradeRetry.file, false)}>Import Term {term} grades only</button></div>
+      )}
       {/* {section && <Panel title="Grade template" description="Use the RAPID template for grades and SF2 attendance, or upload an ECR workbook for the selected term. Re-upload a corrected workbook to apply revisions." icon={<FileSpreadsheet size={20} aria-hidden="true" />}>
         <div className="rr-buttons">
           <button className="rr-button rr-button--secondary" type="button" disabled={busy}
@@ -411,13 +468,19 @@ function GradeWorkspace({ section, filters, refresh, children }: {
 function FormDownloads({ registrar, section, detail, onRecordChange }: { registrar: boolean; onRecordChange?: () => void } & ({ section: Section; detail?: never } | { detail: StudentDetail; section?: never })) {
   const action = useAction()
   const [sf10Review, setSf10Review] = useState<{ enrollmentId?: number }>()
+  const [preview, setPreview] = useState<{ blob: Blob; name: string; form: FormType }>()
 
-  function downloadForm(form: FormType) {
+  async function openPdfPreview(form: FormType) {
     const target = section ? `sections/${section.id}` : form === 'sf9' ? detail.id : encodeURIComponent(detail.lrn)
-    const filename = `RAPID-${form.toUpperCase()}${section ? `-section-${section.id}` : ''}.pdf`
+    const name = `RAPID-${form.toUpperCase()}${section ? `-section-${section.id}` : ''}.pdf`
+    const blob = await apiBlob(`/forms/${form}/${target}`)
+    setPreview({ blob, form, name })
+  }
+
+  function previewForm(form: FormType) {
     void action.run(form, async () => {
       try {
-        await download(`/forms/${form}/${target}`, filename)
+        await openPdfPreview(form)
       } catch (error) {
         const review = form === 'sf10' && detail ? sf10ReviewTarget(error, detail.id) : undefined
         if (!review) throw error
@@ -431,16 +494,18 @@ function FormDownloads({ registrar, section, detail, onRecordChange }: { registr
       {(registrar ? formTypes : adviserFormTypes).map(form => {
         const label = `${form.toUpperCase()}–JHS PDF`
         return <button className="rr-button rr-button--secondary" type="button" key={form}
-          disabled={Boolean(action.pending)} aria-busy={action.pending === form}
-          onClick={() => downloadForm(form)}>
-          <ArrowDownToLine size={16} aria-hidden="true" /> {label}
+          aria-haspopup="dialog" disabled={Boolean(action.pending)} aria-busy={action.pending === form}
+          onClick={() => previewForm(form)}>
+          <Eye size={16} aria-hidden="true" /> {label}
         </button>
       })}
     </div>
     <NoticeBox notice={action.notice} />
     {sf10Review && detail && <Sf10ReviewDialog enrollmentId={sf10Review.enrollmentId} learnerName={detail.full_name}
       onClose={() => setSf10Review(undefined)} onRecordChange={onRecordChange}
-      downloadPdf={() => download(`/forms/sf10/${encodeURIComponent(detail.lrn)}`, 'RAPID-SF10.pdf')} />}
+      openPdfPreview={() => openPdfPreview('sf10')} />}
+    {preview && <FilePreviewModal title={`${preview.form.toUpperCase()} preview`} name={preview.name}
+      mime="application/pdf" file={preview} onClose={() => setPreview(undefined)} />}
   </>
 }
 
@@ -453,9 +518,18 @@ function termData(detail: StudentDetail, term: number) {
 
 function gradeDrafts(grades: FinalGrade[], names: string[] = subjects, fixed = false): GradeDraft[] {
   const existing = new Map(grades.map(({ subject, grade }) => [subject, grade]))
-  return [...new Set([...names, ...existing.keys()])].map((subject) => ({
-    subject, grade: existing.has(subject) ? String(existing.get(subject)) : '', fixed,
+  return [...new Set([...names, ...existing.keys()])].map((subject, id) => ({
+    id, subject, grade: existing.has(subject) ? String(existing.get(subject)) : '', fixed,
   }))
+}
+
+function addGradeDraft(rows: GradeDraft[]): GradeDraft[] {
+  const id = Math.max(-1, ...rows.map(row => row.id)) + 1
+  return [...rows, { id, subject: '', grade: '' }]
+}
+
+function subjectKey(subject: string) {
+  return subject.trim().replace(/\s+/g, ' ').toLowerCase()
 }
 
 function readGrades(drafts: GradeDraft[]) {
@@ -463,18 +537,21 @@ function readGrades(drafts: GradeDraft[]) {
   if (filled.some(({ subject }) => !subject.trim())) throw new Error('Enter a subject for each grade.')
   const grades = filled.map(({ subject, grade }) => ({ subject: subject.trim(), grade: Number(grade) }))
   if (grades.some(({ grade }) => !Number.isFinite(grade) || grade < 0 || grade > 100)) throw new Error('Grades must be between 0 and 100.')
-  if (new Set(grades.map(({ subject }) => subject.toLowerCase())).size !== grades.length) throw new Error('Enter each subject only once.')
+  if (new Set(grades.map(({ subject }) => subjectKey(subject))).size !== grades.length) throw new Error('Enter each subject only once.')
   return grades
 }
 
-function GradeFields({ rows, onChange, disabled, allowRemove = false, footerAction }: {
-  rows: GradeDraft[]; onChange: (rows: GradeDraft[]) => void; disabled: boolean; allowRemove?: boolean; footerAction?: ReactNode
+function GradeFields({ rows, onChange, disabled, allowRemove = false, headerAction, footerAction }: {
+  rows: GradeDraft[]; onChange: (rows: GradeDraft[]) => void; disabled: boolean; allowRemove?: boolean
+  headerAction?: ReactNode; footerAction?: ReactNode
 }) {
   return (
     <div className={`rr-grades${allowRemove ? ' rr-grades--removable' : ''}`}>
-      <div className="rr-grade-labels" aria-hidden="true"><span>Subject</span><span>Grade</span></div>
+      {(rows.length > 0 || headerAction) && <div className="rr-grade-labels">
+        <span>Subject</span><span className="rr-grade-heading">Grade {headerAction}</span>
+      </div>}
       {rows.map((row, index) => (
-        <div className="rr-grade-row" key={index}>
+        <div className="rr-grade-row" key={row.id}>
           <input aria-label={`Subject ${index + 1}`} type="text" placeholder="Subject name" value={row.subject} readOnly={row.fixed} disabled={disabled} maxLength={100}
             onChange={(event) => onChange(rows.map((item, position) => position === index ? { ...item, subject: event.target.value } : item))} />
           <input aria-label={`Grade for ${row.subject || `subject ${index + 1}`}`} type="number" min="0" max="100" step=".01" inputMode="decimal" placeholder="—" value={row.grade} disabled={disabled}
@@ -482,13 +559,13 @@ function GradeFields({ rows, onChange, disabled, allowRemove = false, footerActi
           {allowRemove && <button className="rr-button rr-button--text rr-grade-remove" type="button" disabled={disabled}
             aria-label={`Remove ${row.subject || `subject ${index + 1}`}`}
             onClick={() => onChange(rows.filter((_, position) => position !== index))}>
-            <X size={15} aria-hidden="true" />
+            <X size={12} aria-hidden="true" />
           </button>}
         </div>
       ))}
       {(!disabled || footerAction) && <div className="rr-grade-actions">
         <button className="rr-button rr-button--text" type="button" disabled={disabled}
-          onClick={() => onChange([...rows, { subject: '', grade: '' }])}><Plus size={16} aria-hidden="true" /> Add subject</button>
+          onClick={() => onChange(addGradeDraft(rows))}><Plus size={16} aria-hidden="true" /> Add subject</button>
         {footerAction}
       </div>}
     </div>
@@ -496,78 +573,283 @@ function GradeFields({ rows, onChange, disabled, allowRemove = false, footerActi
 }
 
 function TermEditor({ detail, term, refresh, action }: { detail: StudentDetail; term: number; refresh: () => void; action: ReturnType<typeof useAction> }) {
-  const current = termData(detail, term)
-  const [grades, setGrades] = useState(() => gradeDrafts(current.grades, [...subjects, ...detail.grades.map(({ subject }) => subject)], true))
-  const [schoolDays, setSchoolDays] = useState(current.attendance?.school_days == null ? '' : String(current.attendance.school_days))
-  const [daysPresent, setDaysPresent] = useState(current.attendance?.days_present == null ? '' : String(current.attendance.days_present))
-  const [monthly, setMonthly] = useState<Partial<Record<number, { school_days: string; days_present: string }>>>(() =>
-    Object.fromEntries(current.monthly.map((entry) => [entry.month, {
-      school_days: String(entry.school_days), days_present: String(entry.days_present),
-    }])))
-  const availableMonths = months.filter(({ month }) => !detail.monthly_attendance.some((entry) => entry.term !== term && entry.month === month))
+  const [savedGrades, setSavedGrades] = useState<Grade[]>()
+  const [draft, setDraft] = useState<GradeDraft[]>()
+  const editToggleRef = useRef<HTMLButtonElement>(null)
+  const restoreToggleFocus = useRef(false)
+  const editing = draft !== undefined
+  const currentGrades = savedGrades ?? termData(detail, term).grades
+  const recorded = new Set(currentGrades.map(({ subject }) => subject))
+  const rows = gradeDrafts(currentGrades, subjects.filter(subject => recorded.has(subject)), true)
   const disabled = detail.locked || Boolean(action.pending)
-  function editMonth(month: number, field: 'school_days' | 'days_present', value: string) {
-    setMonthly((previous) => ({
-      ...previous,
-      [month]: { ...(previous[month] ?? { school_days: '', days_present: '' }), [field]: value },
-    }))
-  }
+  useEffect(() => {
+    if (!restoreToggleFocus.current) return
+    restoreToggleFocus.current = false
+    editToggleRef.current?.focus({ preventScroll: true })
+  }, [editing])
+
+  const editToggle = !detail.locked && <button ref={editToggleRef} className="rr-final-pen" type="button" disabled={disabled}
+    aria-label={editing ? 'Cancel editing subject grades' : 'Edit subject grades'} aria-pressed={editing}
+    onClick={() => {
+      action.clearNotice()
+      restoreToggleFocus.current = true
+      setDraft(editing ? undefined : rows)
+    }}>
+    {draft ? <X size={11} aria-hidden="true" /> : <Pencil size={11} aria-hidden="true" />}
+  </button>
+
   function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (!draft || disabled) return
     void action.run('saving', async () => {
-      if ((schoolDays === '') !== (daysPresent === '')) throw new Error('Provide school days and days present together.')
-      if (Number(daysPresent) > Number(schoolDays)) throw new Error('Days present cannot exceed the number of school days.')
-      const entered = readGrades(grades)
-      const previousGrades = new Map(current.grades.map(({ subject, grade }) => [subject, grade]))
-      const enteredSubjects = new Set(entered.map(({ subject }) => subject))
+      const entered = readGrades(draft)
+      const previousGrades = new Map(currentGrades.map(({ subject, grade }) => [subjectKey(subject), grade]))
+      const enteredSubjects = new Set(entered.map(({ subject }) => subjectKey(subject)))
       const edits = [
-        ...entered.filter(({ subject, grade }) => previousGrades.get(subject) !== grade),
-        ...current.grades.filter(({ subject }) => !enteredSubjects.has(subject)).map(({ subject }) => ({ subject, grade: null })),
+        ...entered.filter(({ subject, grade }) => previousGrades.get(subjectKey(subject)) !== grade),
+        ...currentGrades.filter(({ subject }) => !enteredSubjects.has(subjectKey(subject))).map(({ subject }) => ({ subject, grade: null })),
       ]
-      const attendance = schoolDays === '' ? null : { school_days: Number(schoolDays), days_present: Number(daysPresent) }
-      const attendanceChanged = attendance?.school_days !== current.attendance?.school_days || attendance?.days_present !== current.attendance?.days_present
-      const monthlyAttendance = availableMonths.flatMap(({ month, name }) => {
-        const draft = monthly[month]
-        if (!draft || (!draft.school_days && !draft.days_present)) return []
-        if (!draft.school_days || !draft.days_present || Number(draft.days_present) > Number(draft.school_days)) {
-          throw new Error(`${name}: enter both attendance totals. Days present cannot exceed school days.`)
-        }
-        return [{ month, school_days: Number(draft.school_days), days_present: Number(draft.days_present) }]
-      })
-      const previousMonthly = current.monthly.map(({ month, school_days, days_present }) => ({ month, school_days, days_present }))
-      const monthlyChanged = JSON.stringify(monthlyAttendance) !== JSON.stringify(previousMonthly)
-      if (!edits.length && !attendanceChanged && !monthlyChanged) {
-        return successful(`No changes to save for Term ${term}.`)
+      if (!edits.length) {
+        setDraft(undefined)
+        return successful(`No grade changes to save for Term ${term}.`)
       }
-      await api(`/enrollments/${detail.id}/terms/${term}`, jsonBody('PUT', {
-        grades: edits, ...(attendanceChanged ? { attendance } : {}), ...(monthlyChanged ? { monthly_attendance: monthlyAttendance } : {}),
-      }))
+      const updated = await api<StudentDetail>(`/enrollments/${detail.id}/terms/${term}`, jsonBody('PUT', { grades: edits }))
+      setSavedGrades(termData(updated, term).grades)
+      setDraft(undefined)
       refresh()
-      return successful(`Term ${term} grades and attendance saved.`)
+      return successful(`Term ${term} grades saved.`)
     })
   }
-  return (
+
+  return draft && !detail.locked ? (
     <form className="rr-form" onSubmit={save}>
-      <GradeFields rows={grades} onChange={setGrades} disabled={disabled} />
+      <GradeFields rows={draft} onChange={setDraft} disabled={disabled} allowRemove headerAction={editToggle}
+        footerAction={<button className="rr-inline-link rr-final-save" type="submit" disabled={disabled} aria-busy={action.pending === 'saving'}>
+          {action.pending ? 'Saving…' : 'Save'}
+        </button>} />
+    </form>
+  ) : (
+    <table className="rr-table rr-table--bottom-border rr-subject-table">
+      <thead><tr><th scope="col">Subject</th><th scope="col"><span className="rr-grade-heading">Grade {editToggle}</span></th></tr></thead>
+      <tbody>{rows.length ? rows.map(row => (
+        <tr key={row.id}><th scope="row">{row.subject}</th><td>{displayGrade.format(Number(row.grade))}</td></tr>
+      )) : <tr><td colSpan={2} className="rr-help">No grades entered for this term.</td></tr>}</tbody>
+    </table>
+  )
+}
+
+function TermAttendanceForm({ attendance, monthlyAction, disabled, onSave }: {
+  attendance?: Attendance; monthlyAction: ReactNode; disabled: boolean; onSave: (schoolDays: string, daysPresent: string) => void
+}) {
+  const [schoolDays, setSchoolDays] = useState(String(attendance?.school_days ?? ''))
+  const [daysPresent, setDaysPresent] = useState(String(attendance?.days_present ?? ''))
+  return (
+    <form className="rr-form" onSubmit={(event) => { event.preventDefault(); onSave(schoolDays, daysPresent) }}>
       <div className="rr-field-row">
         <label>School days<input type="number" min="0" max="366" step="1" value={schoolDays} disabled={disabled} onChange={(event) => setSchoolDays(event.target.value)} /></label>
         <label>Days present<input type="number" min="0" max="366" step="1" value={daysPresent} disabled={disabled} onChange={(event) => setDaysPresent(event.target.value)} /></label>
       </div>
       {schoolDays !== '' && daysPresent !== '' && Number(schoolDays) >= Number(daysPresent) && <p className="rr-help">Days absent: {Number(schoolDays) - Number(daysPresent)}</p>}
-      <details className="rr-disclosure">
-        <summary>Monthly SF2 attendance ({current.monthly.length})</summary>
-        <p className="rr-help">Enter monthly data for the SF9 attendance columns. Leave out months in other terms.</p>
-        {availableMonths.map(({ month, name }) => (
-          <div className="rr-field-row" key={month}>
-            <label>{name} school days<input type="number" min="0" max="31" step="1" value={monthly[month]?.school_days ?? ''} disabled={disabled}
-              onChange={(event) => editMonth(month, 'school_days', event.target.value)} /></label>
-            <label>{name} days present<input type="number" min="0" max="31" step="1" value={monthly[month]?.days_present ?? ''} disabled={disabled}
-              onChange={(event) => editMonth(month, 'days_present', event.target.value)} /></label>
-          </div>
-        ))}
-      </details>
-      {!detail.locked && <div><button className="rr-button" type="submit" disabled={Boolean(action.pending)} aria-busy={action.pending === 'saving'}>{action.pending ? 'Saving…' : `Save term ${term}`}</button></div>}
+      <div className="rr-buttons rr-save-actions">
+        {monthlyAction}
+        <button className="rr-button" type="submit" disabled={disabled} aria-busy={disabled}>{disabled ? 'Saving…' : 'Save attendance'}</button>
+      </div>
     </form>
+  )
+}
+
+const attendanceOverageLabel = 'Days present exceed school days'
+
+function exceedsSchoolDays({ school_days, days_present }: { school_days: number | string; days_present: number | string }) {
+  return school_days !== '' && Number(days_present) > Number(school_days)
+}
+
+function AttendanceLegend({ id }: { id?: string }) {
+  return <p id={id} className="rr-attendance-legend">
+    <span className="rr-attendance-dot" aria-hidden="true" /> {attendanceOverageLabel}
+  </p>
+}
+
+function AttendanceTotalsSummary({ term, schoolYear, totals }: {
+  totals: AttendanceTotals
+} & ({ schoolYear: string; term?: never } | { term: number; schoolYear?: never })) {
+  const label = term === undefined ? `Attendance for A.Y. ${schoolYear}` : `Term ${term} totals`
+  return <div className={`rr-attendance-totals${term === undefined ? ' rr-attendance-totals--annual' : ''}`} role="group" aria-label={label}>
+    <p>{label}</p>
+    <dl>
+      <div><dt>School days</dt><dd>{totals.school_days}</dd></div>
+      <div><dt>Days present</dt><dd>{totals.days_present ?? '—'}</dd></div>
+      <div><dt>Days absent</dt><dd>{totals.days_absent ?? '—'}</dd></div>
+    </dl>
+  </div>
+}
+
+function previewAttendanceTotals(detail: StudentDetail, term: number, draft: (AttendanceTotals & { month: number })[]): AttendanceTotals {
+  const months = new Map<number, AttendanceTotals>((detail.workbook_attendance ?? []).map(row => [row.month, row]))
+  for (const row of [...detail.monthly_attendance.filter(row => row.term !== term), ...draft]) {
+    const present = row.days_present ?? months.get(row.month)?.days_present ?? null
+    months.set(row.month, {
+      school_days: row.school_days, days_present: present,
+      days_absent: present === null ? null : Math.max(0, row.school_days - present),
+    })
+  }
+  const actual = months.size ? [...months.values()] : detail.attendance
+  const schoolDays = new Map<number, number>()
+  for (const [month, days] of Object.entries(detail.default_school_days_by_month)) {
+    if (days !== undefined) schoolDays.set(Number(month), days)
+  }
+  for (const [month, row] of months) schoolDays.set(month, row.school_days)
+  function sumKnown(field: 'days_present' | 'days_absent') {
+    const values = actual.flatMap(row => row[field] ?? [])
+    return values.length ? values.reduce((total, value) => total + value, 0) : null
+  }
+  return {
+    school_days: !months.size && actual.length
+      ? actual.reduce((total, row) => total + row.school_days, 0)
+      : [...schoolDays.values()].reduce((total, days) => total + days, 0),
+    days_present: sumKnown('days_present'),
+    days_absent: sumKnown('days_absent'),
+  }
+}
+
+function MonthlyAttendanceDialog({ detail, term, onClose, onSaved }: {
+  detail: StudentDetail; term: number; onClose: () => void; onSaved: () => void
+}) {
+  const formId = useId()
+  const legendId = `${formId}-legend`
+  const action = useAction()
+  const busy = Boolean(action.pending)
+  const [rows, setRows] = useState(() => {
+    const saved = new Map(detail.monthly_attendance.map(row => [row.month, row]))
+    const imported = new Map(detail.workbook_attendance?.map(row => [row.month, row]))
+    return schoolYearMonths.flatMap(({ month, name }) => {
+      const stored = saved.get(month)
+      if (stored ? stored.term !== term : detail.locked) return []
+      const baseline = imported.get(month)?.school_days ?? detail.default_school_days_by_month[month]
+      return [{
+        month, name, baseline,
+        school_days: String(stored?.school_days ?? baseline ?? ''),
+        days_present: String(stored?.days_present ?? ''),
+      }]
+    })
+  })
+  const enteredMonths = rows.flatMap(({ month, baseline, school_days, days_present }) => {
+    if (school_days === '') return []
+    const schoolDays = Number(school_days)
+    if (days_present === '' && schoolDays === baseline) return []
+    const daysPresent = days_present === '' ? null : Number(days_present)
+    return [{
+      month, school_days: schoolDays, days_present: daysPresent,
+      days_absent: daysPresent === null ? null : Math.max(0, schoolDays - daysPresent),
+    }]
+  })
+
+  function editMonth(month: number, field: 'school_days' | 'days_present', value: string) {
+    setRows(previous => previous.map(row => row.month === month ? { ...row, [field]: value } : row))
+  }
+
+  function save(dismiss: () => void) {
+    if (busy || detail.locked) return
+    void action.run('saving', async () => {
+      const missingSchoolDays = rows.find(row => row.days_present !== '' && row.school_days === '')
+      if (missingSchoolDays) throw new Error(`${missingSchoolDays.name}: enter the number of school days.`)
+      const monthly = enteredMonths.map(({ month, school_days, days_present }) => ({ month, school_days, days_present }))
+      await api(`/enrollments/${detail.id}/terms/${term}`, jsonBody('PUT', { monthly_attendance: monthly }))
+      onSaved()
+      dismiss()
+    })
+  }
+
+  return (
+    <Modal title="Monthly SF2 attendance" description={`${detail.full_name} · Term ${term}`} onClose={onClose} busy={busy}
+      className="rr-attendance-dialog"
+      footer={dismiss => <>
+        <NoticeBox notice={action.notice} />
+        <button className="rr-button rr-button--secondary" type="button" disabled={busy} onClick={dismiss}>{detail.locked ? 'Done' : 'Cancel'}</button>
+        {!detail.locked && rows.length > 0 && <button className="rr-button" type="submit" form={formId} disabled={busy}>{busy ? 'Saving…' : 'Save monthly attendance'}</button>}
+      </>}>
+      {dismiss => <form id={formId} className="rr-form" onSubmit={event => { event.preventDefault(); save(dismiss) }}>
+        {!detail.locked && <p className="rr-help">
+          School days are prefilled and can be changed. Edit only months in this term. Clear days present to remove that value without changing school days.
+          {detail.workbook_attendance?.length ? ' Manual entries take precedence over imported values for the same month.' : ''}
+        </p>}
+        {rows.length ? <div>
+          <table className="rr-table rr-attendance-table">
+            <thead><tr><th scope="col">Month</th><th scope="col">School days</th><th scope="col">Days present</th></tr></thead>
+            <tbody>{rows.map(row => {
+              const { month, name, school_days, days_present } = row
+              const overage = exceedsSchoolDays(row)
+              return (
+                <tr key={month}>
+                  <th scope="row">{name}</th>
+                  <td><input aria-label={`${name} school days`} type="number" min="0" max="31" step="1" value={school_days} disabled={detail.locked || busy}
+                    onChange={event => editMonth(month, 'school_days', event.target.value)} /></td>
+                  <td><div className="rr-attendance-input">
+                    <input aria-label={`${name} days present`} aria-describedby={overage ? legendId : undefined} type="number" min="0" max="31" step="1"
+                      value={days_present} disabled={detail.locked || busy} onChange={event => editMonth(month, 'days_present', event.target.value)} />
+                    {overage && <span className="rr-attendance-dot" aria-hidden="true" />}
+                  </div></td>
+                </tr>
+              )
+            })}</tbody>
+          </table>
+          {rows.some(exceedsSchoolDays) && <AttendanceLegend id={legendId} />}
+        </div> : <p className="rr-help">All school-year months are already recorded in other terms.</p>}
+        <AttendanceTotalsSummary schoolYear={detail.year.name} totals={previewAttendanceTotals(detail, term, enteredMonths)} />
+      </form>}
+    </Modal>
+  )
+}
+
+function AttendanceSection({ detail, term, refresh }: { detail: StudentDetail; term: number; refresh: () => void }) {
+  const headingId = useId()
+  const action = useAction()
+  const [monthlyOpen, setMonthlyOpen] = useState(false)
+  const { attendance, monthly } = termData(detail, term)
+  const canEdit = !detail.locked && term >= detail.start_term
+  const hasMonthlyAttendance = detail.monthly_attendance.length > 0 || Boolean(detail.workbook_attendance?.length)
+  const busy = Boolean(action.pending)
+  const termTotals = monthly.length ? detail.attendance_by_term[term] : undefined
+
+  function saveTermAttendance(schoolDays: string, daysPresent: string) {
+    void action.run('saving', async () => {
+      if ((schoolDays === '') !== (daysPresent === '')) throw new Error('Provide school days and days present together.')
+      if (Number(daysPresent) > Number(schoolDays)) throw new Error('Days present cannot exceed the number of school days.')
+      const totals = schoolDays === '' ? null : { school_days: Number(schoolDays), days_present: Number(daysPresent) }
+      if (totals?.school_days === attendance?.school_days && totals?.days_present === attendance?.days_present) {
+        return successful(`No attendance changes to save for Term ${term}.`)
+      }
+      await api(`/enrollments/${detail.id}/terms/${term}`, jsonBody('PUT', { attendance: totals }))
+      refresh()
+      return successful(`Term ${term} attendance saved.`)
+    })
+  }
+
+  const monthlyAction = (canEdit || monthly.length > 0) && (
+    <button type="button" className="rr-button rr-button--secondary" aria-haspopup="dialog" disabled={busy}
+      onClick={() => { action.clearNotice(); setMonthlyOpen(true) }}>Edit monthly attendance</button>
+  )
+
+  return (
+    <section className="rr-attendance-section" aria-labelledby={headingId}>
+      {/* <header>
+        <h3 id={headingId}>Attendance</h3>
+        <p className="rr-help">Monthly SF2 records and attendance totals</p>
+      </header> */}
+      <AttendanceTotalsSummary schoolYear={detail.year.name} totals={detail.attendance_totals} />
+      {canEdit && !hasMonthlyAttendance ? <TermAttendanceForm key={JSON.stringify(attendance)} attendance={attendance}
+        monthlyAction={monthlyAction} disabled={busy} onSave={saveTermAttendance} /> : <>
+        {termTotals && <AttendanceTotalsSummary term={term} totals={termTotals} />}
+        {monthlyAction && <div className="rr-buttons rr-save-actions">{monthlyAction}</div>}
+      </>}
+      <SchoolYearAttendance detail={detail} />
+      <NoticeBox notice={action.notice} />
+      {monthlyOpen && <MonthlyAttendanceDialog detail={detail} term={term} onClose={() => setMonthlyOpen(false)}
+        onSaved={() => {
+          refresh()
+          action.setNotice(successful(`Term ${term} monthly attendance saved.`))
+        }} />}
+    </section>
   )
 }
 
@@ -584,10 +866,46 @@ function LearnerGradeEditor({ detail, term, refresh }: { detail: StudentDetail; 
       {term < detail.start_term ? <p className="rr-help">This learner joined in Term {detail.start_term}; select that term or a later one to review grades.</p> : <>
         {missing.length > 0 && <p className="rr-flag">Missing term grades: {missing.join(', ')}.</p>}
         {failing.length > 0 && <p className="rr-flag">Below 75: {failing.map(({ subject, grade }) => `${subject} (${displayGrade.format(grade)})`).join(', ')}.</p>}
-        <TermEditor key={JSON.stringify([term, current, detail.grades.map(({ subject }) => subject)])} detail={detail} term={term} refresh={refresh} action={editorAction} />
+        <TermEditor key={JSON.stringify([term, current.grades])} detail={detail} term={term} refresh={refresh} action={editorAction} />
       </>}
       <NoticeBox notice={editorAction.notice} />
+      <AttendanceSection key={`${detail.id}:${term}`} detail={detail} term={term} refresh={refresh} />
     </Panel>
+  )
+}
+
+function SchoolYearAttendance({ detail, showTotals = false }: { detail: StudentDetail; showTotals?: boolean }) {
+  const months = detail.attendance_by_month
+  const hasMonths = Object.keys(months).length > 0
+  if (!hasMonths && !showTotals) return null
+  const includesOverage = Object.values(months).some(row =>
+    row?.days_present != null && row.days_present > row.school_days,
+  )
+  return (
+    <details className="rr-disclosure rr-attendance-disclosure">
+      <summary>View school-year attendance</summary>
+      {hasMonths && <>
+        <p className="rr-help rr-attendance-description"></p>
+        <table className="rr-table">
+          <thead><tr><th scope="col">Month</th><th scope="col">School days</th><th scope="col">Present</th><th scope="col">Absent</th></tr></thead>
+          <tbody>{schoolYearMonths.map(({ month, name }) => {
+            const row = months[month]
+            return row && (
+              <tr key={month}>
+                <th scope="row">{name}</th><td>{row.school_days}</td>
+                <td><span className="rr-attendance-value">
+                  {row.days_present ?? '—'}
+                  {row.days_present != null && row.days_present > row.school_days && <span className="rr-attendance-dot" role="img" aria-label={attendanceOverageLabel} />}
+                </span></td>
+                <td>{row.days_absent ?? '—'}</td>
+              </tr>
+            )
+          })}</tbody>
+        </table>
+        {includesOverage && <AttendanceLegend />}
+      </>}
+      {showTotals && <AttendanceTotalsSummary schoolYear={detail.year.name} totals={detail.attendance_totals} />}
+    </details>
   )
 }
 
@@ -601,7 +919,7 @@ function MasterlistProfile({ detail, registrar, refresh }: { detail: StudentDeta
   return (
     <Panel title={detail.full_name} description={`LRN ${detail.lrn}`} icon={<BookOpen size={20} aria-hidden="true" />}
       headingAside={<StudentStatus student={detail} />} className="rr-masterlist-profile">
-      <div className="rr-masterlist-body" role="region" aria-label="Learner details and grades" tabIndex={0}>
+      <div className="rr-masterlist-body" role="region" aria-label="Learner details, grades, and attendance" tabIndex={0}>
         <dl className="rr-term-summary">
           <div><dt>Birth date</dt><dd>{birthDate
             ? <time dateTime={birthDate}>{birthDateFormat.format(new Date(birthDate))}</time>
@@ -618,6 +936,10 @@ function MasterlistProfile({ detail, registrar, refresh }: { detail: StudentDeta
           </table>
           {detail.general_average != null && <p className="rr-help">General average: <strong>{gradeLabel(detail.general_average)}</strong></p>}
         </> : <p className="rr-help">No grades are recorded for this school year.</p>}
+        <section className="rr-attendance-section" aria-label="Attendance">
+          <AttendanceTotalsSummary schoolYear={detail.year.name} totals={detail.attendance_totals} />
+          {/* <SchoolYearAttendance detail={detail} /> */}
+        </section>
       </div>
       <div className="rr-masterlist-footer">
         <FormDownloads registrar={registrar} detail={detail} onRecordChange={refresh} />
@@ -727,11 +1049,12 @@ function PromotionReview({ detail, section, year, years, refresh }: {
       <div className="rr-term-summary">
         {terms.map((term) => {
           const current = termData(detail, term)
+          const totals = detail.attendance_by_term[term]
           return <div key={term}>
             <strong>Term {term}</strong>
             {term < detail.start_term ? <small>Not enrolled</small> : <>
               <small>{current.grades.length ? `${current.grades.length} subject grades` : 'No grades entered'}</small>
-              <small>{current.attendance ? `${current.attendance.days_present}/${current.attendance.school_days} days present`
+              <small>{totals?.days_present != null ? `${totals.days_present}/${totals.school_days} days present`
                 : current.monthly.length ? `${current.monthly.length} months of attendance recorded` : 'No attendance entered'}</small>
             </>}
           </div>
@@ -777,7 +1100,7 @@ function PromotionReview({ detail, section, year, years, refresh }: {
           })}</tbody>
           {(draft || saveAction.notice?.kind === 'success') && <tfoot><tr>
             <td colSpan={4}>{draft && <button className="rr-button rr-button--text" type="button" disabled={busy}
-              onClick={() => setDraft([...draft, { subject: '', grade: '' }])}><Plus size={14} aria-hidden="true" /> Add subject</button>}</td>
+              onClick={() => setDraft(addGradeDraft(draft))}><Plus size={14} aria-hidden="true" /> Add subject</button>}</td>
             <td>{draft ? <button className="rr-inline-link rr-final-save" type="submit" disabled={busy}>
               {saveAction.pending ? 'Saving…' : 'Save'}
             </button> : <span className="rr-final-saved" role="status"><CheckCircle2 size={14} aria-hidden="true" /> Saved</span>}</td>
@@ -809,6 +1132,7 @@ function PromotionReview({ detail, section, year, years, refresh }: {
           </details>
         </form>
       )}
+      <SchoolYearAttendance detail={detail} showTotals />
       </div>
       {!detail.locked && <div className="rr-promotion-footer">
         <button className="rr-button" type="submit" form={lockFormId} disabled={busy || Boolean(draft) || requiresConfirmed}
@@ -847,11 +1171,11 @@ function PromotionReview({ detail, section, year, years, refresh }: {
           {completion ? <p className="rr-help">This learner is eligible to complete junior high school. No destination section is needed.</p>
             : !nextYear ? <p className="rr-help">Create the following school year and its Grade {targetGrade} sections in School Year &amp; Class Setup.</p>
               : <>
-                <Dropdown label={`Destination section · ${nextYear.name}`} value={selectedTarget} required
+                <Dropdown label={`Destination section · A.Y. ${nextYear.name}`} value={selectedTarget} required
                   disabled={Boolean(action.pending) || destination.busy || !sectionOptions.length} onChange={setTargetSection}
                   placeholder={`Select a Grade ${targetGrade} section`} options={sectionChoices(sectionOptions)} />
                 <RemoteStatus busy={destination.busy} error={destination.error} onRetry={() => setDestinationRevision((value) => value + 1)} />
-                {!destination.busy && !destination.error && !sectionOptions.length && <p className="rr-help">No Grade {targetGrade} sections have been set up for {nextYear.name}.</p>}
+                {!destination.busy && !destination.error && !sectionOptions.length && <p className="rr-help">No Grade {targetGrade} sections have been set up for A.Y. {nextYear.name}.</p>}
               </>}
           <div><button className="rr-button" type="submit" disabled={Boolean(action.pending) || (!completion && !selectedTarget)} aria-busy={action.pending === 'transferring'}>
             {completion ? <GraduationCap size={17} aria-hidden="true" /> : <ArrowRight size={17} aria-hidden="true" />}
@@ -863,8 +1187,8 @@ function PromotionReview({ detail, section, year, years, refresh }: {
   )
 }
 
-export function Sf10ReviewDialog({ enrollmentId, learnerName, onClose, downloadPdf, onRecordChange }: {
-  enrollmentId?: number; learnerName: string; onClose: () => void; downloadPdf: () => Promise<void>; onRecordChange?: () => void
+export function Sf10ReviewDialog({ enrollmentId, learnerName, onClose, openPdfPreview, onRecordChange }: {
+  enrollmentId?: number; learnerName: string; onClose: () => void; openPdfPreview: () => Promise<void>; onRecordChange?: () => void
 }) {
   const [reviewing, setReviewing] = useState(false)
   const [revision, setRevision] = useState(0)
@@ -883,7 +1207,7 @@ export function Sf10ReviewDialog({ enrollmentId, learnerName, onClose, downloadP
   }
 
   return (
-    <Modal wide title={ready ? 'SF10 is ready to download' : reviewing ? 'Review final grades' : 'SF10 needs locked final grades'}
+    <Modal wide title={ready ? 'SF10 is ready to preview' : reviewing ? 'Review final grades' : 'SF10 needs locked final grades'}
       description={reviewing
         ? record.data ? `Academic Year ${record.data.year.name}` : learnerName
         : <>RAPID can’t generate an SF10 for <strong>{learnerName}</strong> until at least one school year has locked final grades.</>}
@@ -893,12 +1217,12 @@ export function Sf10ReviewDialog({ enrollmentId, learnerName, onClose, downloadP
         {!reviewing && enrollmentId != null && <button className="button primary" type="button" onClick={() => setReviewing(true)}>
           Proceed to review details <ArrowRight size={16} aria-hidden="true" />
         </button>}
-        {ready && <button className="button primary" type="button" disabled={Boolean(action.pending)} aria-busy={action.pending === 'downloading'}
-          onClick={() => void action.run('downloading', async () => {
-            await downloadPdf()
-            return successful('SF10 PDF downloaded.')
+        {ready && <button className="button primary" type="button" aria-haspopup="dialog" disabled={Boolean(action.pending)} aria-busy={action.pending === 'previewing'}
+          onClick={() => void action.run('previewing', async () => {
+            await openPdfPreview()
+            onClose()
           })}>
-          <ArrowDownToLine size={16} aria-hidden="true" /> {action.pending ? 'Downloading…' : 'Download SF10 PDF'}
+          <Eye size={16} aria-hidden="true" /> {action.pending ? 'Opening preview…' : 'Preview SF10 PDF'}
         </button>}
       </> : undefined}>
       {!reviewing ? <p className="rr-help">{enrollmentId != null
@@ -1335,6 +1659,7 @@ function SetupDialog({ tile: entryTile, registrar, onClose, years, year, section
   const [useWorkbookClass, setUseWorkbookClass] = useState(false)
   const [workbookFollowup, setWorkbookFollowup] = useState<WorkbookFollowup>()
   const [importGrades, setImportGrades] = useState(false)
+  const [importAttendance, setImportAttendance] = useState(false)
   const [generateSf9, setGenerateSf9] = useState(false)
   const [sf9Preview, setSf9Preview] = useState<{ blob: Blob; name: string }>()
   const bodyRef = useRef<HTMLDivElement>(null)
@@ -1344,7 +1669,10 @@ function SetupDialog({ tile: entryTile, registrar, onClose, years, year, section
   const busy = Boolean(action.pending)
   const masterlistFlow = entryTile.id === 'masterlist'
   const gradesSaved = workbookFollowup?.gradesSaved ?? false
-  const hasSelectedWork = (importGrades && !gradesSaved) || generateSf9
+  const attendanceSaved = workbookFollowup?.attendanceSaved ?? false
+  const saveWorkbookGrades = importGrades && !gradesSaved
+  const saveWorkbookAttendance = importAttendance && !attendanceSaved
+  const hasSelectedWork = saveWorkbookGrades || saveWorkbookAttendance || generateSf9
   const tile = configuringClass ? yearTile : entryTile
   const screens = setupDialogCopy[tile.id]
   const heading = (alternate && screens[1]) || screens[0]
@@ -1366,12 +1694,13 @@ function SetupDialog({ tile: entryTile, registrar, onClose, years, year, section
     if (!workbookFollowup || !hasSelectedWork) return
     const { file, sectionId } = workbookFollowup
     void action.run('processing workbook', async () => {
-      let savedGrades = gradesSaved
-      if (importGrades && !savedGrades) {
-        await api(`/sections/${sectionId}/grades/import-workbook`, { method: 'POST', body: fileBody(file) })
-        savedGrades = true
+      const savedGrades = gradesSaved || saveWorkbookGrades
+      const savedAttendance = attendanceSaved || saveWorkbookAttendance
+      if (saveWorkbookGrades || saveWorkbookAttendance) {
+        const query = `include_grades=${saveWorkbookGrades}&include_attendance=${saveWorkbookAttendance}`
+        await api(`/sections/${sectionId}/grades/import-workbook?${query}`, { method: 'POST', body: fileBody(file) })
         refresh()
-        setWorkbookFollowup({ ...workbookFollowup, gradesSaved: true })
+        setWorkbookFollowup({ ...workbookFollowup, gradesSaved: savedGrades, attendanceSaved: savedAttendance })
       }
       if (generateSf9) {
         try {
@@ -1380,7 +1709,7 @@ function SetupDialog({ tile: entryTile, registrar, onClose, years, year, section
         } catch {
           return {
             kind: 'error',
-            message: `${savedGrades ? 'Your grades were saved, but the SF9 preview couldn’t open.' : 'The SF9 preview couldn’t open.'} Try again.`,
+            message: `${savedGrades || savedAttendance ? 'Your workbook data was saved, but the SF9 preview couldn’t open.' : 'The SF9 preview couldn’t open.'} Try again.`,
           }
         }
       }
@@ -1388,6 +1717,7 @@ function SetupDialog({ tile: entryTile, registrar, onClose, years, year, section
       setWorkbookFollowup(undefined)
       const messages = []
       if (savedGrades) messages.push('Term grades saved.')
+      if (savedAttendance) messages.push('School-year attendance saved.')
       if (generateSf9) messages.push('SF9 batch PDF generated.')
       return successful(messages.join(' '))
     })
@@ -1399,8 +1729,8 @@ function SetupDialog({ tile: entryTile, registrar, onClose, years, year, section
     file={sf9Preview} onClose={() => setSf9Preview(undefined)} />
 
   return (
-    <Modal title={workbookFollowup ? 'Process grades or SF9?' : tile.title}
-      description={workbookFollowup ? 'Select what to process, or leave both unchecked to keep only the saved records.' : heading.description}
+    <Modal title={workbookFollowup ? 'Process workbook data or preview SF9' : tile.title}
+      description={workbookFollowup ? 'Choose what to process, or leave all options unchecked to keep only the saved masterlist.' : heading.description}
       onClose={onClose} busy={busy} wide
       footer={dismiss => <>
         {tile.id === 'history' && <button type="button" className="button secondary rr-history-done"
@@ -1420,9 +1750,10 @@ function SetupDialog({ tile: entryTile, registrar, onClose, years, year, section
             setUseWorkbookClass(false)
             onSection(id)
           }} refresh={refresh}
-            action={action} onGradeTerms={workbook => {
+            action={action} onWorkbookContents={workbook => {
               bodyRef.current?.focus()
               setImportGrades(false)
+              setImportAttendance(false)
               setGenerateSf9(false)
               setWorkbookFollowup(workbook)
             }} />}
@@ -1439,7 +1770,7 @@ function SetupDialog({ tile: entryTile, registrar, onClose, years, year, section
           <form id={followupFormId} onSubmit={processWorkbook}>
             <fieldset className="rr-workbook-options" disabled={busy}>
               <legend>Choose what to process</legend>
-              <label className="rr-workbook-option">
+              {workbookFollowup.terms.length > 0 && <label className="rr-workbook-option">
                 <input type="checkbox" checked={importGrades || gradesSaved}
                   disabled={gradesSaved} onChange={event => setImportGrades(event.target.checked)}
                   aria-labelledby={`${followupFormId}-grades-label`} aria-describedby={`${followupFormId}-grades-detail`} />
@@ -1447,15 +1778,24 @@ function SetupDialog({ tile: entryTile, registrar, onClose, years, year, section
                   <strong id={`${followupFormId}-grades-label`}>Import term grades</strong>
                   <small id={`${followupFormId}-grades-detail`}>{gradesSaved ? 'Grades already saved.' : `Workbook grades found in ${workbookFollowup.terms.map(term => `Term ${term}`).join(', ')}.`}</small>
                 </span>
-              </label>
+              </label>}
+              {workbookFollowup.attendanceAvailable && <label className="rr-workbook-option">
+                <input type="checkbox" checked={importAttendance || attendanceSaved} disabled={attendanceSaved}
+                  onChange={event => setImportAttendance(event.target.checked)}
+                  aria-labelledby={`${followupFormId}-attendance-label`} aria-describedby={`${followupFormId}-attendance-detail`} />
+                <span>
+                  <strong id={`${followupFormId}-attendance-label`}>Import school-year attendance</strong>
+                  <small id={`${followupFormId}-attendance-detail`}>{attendanceSaved ? 'Attendance already saved.' : 'Read monthly attendance from ATTENDANCE RECORD SUMMARY.'}</small>
+                </span>
+              </label>}
               <label className="rr-workbook-option">
                 <input type="checkbox" checked={generateSf9} onChange={event => setGenerateSf9(event.target.checked)}
                   aria-labelledby={`${followupFormId}-sf9-label`} aria-describedby={`${followupFormId}-sf9-detail`} />
                 <span>
                   <strong id={`${followupFormId}-sf9-label`}>Generate SF9 batch PDF</strong>
-                  <small id={`${followupFormId}-sf9-detail`}>{importGrades && !gradesSaved
-                    ? 'Import the workbook grades first, then preview the section’s SF9.'
-                    : 'Preview the section’s SF9 using grades already saved in RAPID.'}</small>
+                  <small id={`${followupFormId}-sf9-detail`}>{saveWorkbookGrades || saveWorkbookAttendance
+                    ? 'Save the selected data first, then preview the section’s SF9.'
+                    : 'Preview the section’s SF9 using the records already saved in RAPID.'}</small>
                 </span>
               </label>
             </fieldset>
@@ -1557,7 +1897,7 @@ export function Records({ user, view, yearId, onChange }: { user: User; view: Vi
   const registrar = user.role === 'registrar'
   const showMasterlistUpload = view === 'records'
   const canAccess = view !== 'promotion' || registrar
-  const paginate = view === 'records' || view === 'promotion'
+  const paginate = view === 'records' || view === 'promotion' || view === 'grades'
   const schoolYears = useRemote<Year[]>(canAccess ? '/years' : undefined, revision)
   const years = schoolYears.data ?? []
   const selectedYearId = yearOverride && yearOverride.external === yearId ? yearOverride.id : yearId

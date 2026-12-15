@@ -1,11 +1,27 @@
 .modal.attachment-preview-modal { width: min(58rem, calc(100% - 1.25rem)); }
 .attachment-preview { display: grid; gap: .6rem; }
 .attachment-preview > p:not(.notice) { padding: .65rem 0; color: var(--muted); text-align: center; }
-.attachment-zoom, .file-preview-pager { display: flex; align-items: center; gap: .3rem; }
-.attachment-zoom { justify-content: flex-end; }
-.file-preview-pager { justify-content: center; margin-bottom: .35rem; }
-:is(.attachment-zoom, .file-preview-pager) .icon-button { min-height: 32px; width: 32px; border-radius: var(--radius-small); }
-.attachment-zoom .button { min-height: 32px; min-width: 3.75rem; border-radius: var(--radius-small); font-variant-numeric: tabular-nums; }
+.attachment-zoom { display: flex; align-items: center; margin-inline-end: auto; }
+.attachment-zoom button {
+  display: grid;
+  place-items: center;
+  min-width: 32px;
+  min-height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-small);
+  color: var(--muted);
+  background: transparent;
+}
+.attachment-zoom button:hover:not(:disabled) { background: var(--accent-soft); color: var(--accent); }
+.attachment-zoom .attachment-zoom-level { min-width: 2.5rem; font-size: .8rem; font-variant-numeric: tabular-nums; }
+.attachment-preview-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: .55rem; }
+@media (max-width: 420px) {
+  .attachment-preview-modal .modal-footer,
+  .attachment-preview-actions { column-gap: .3rem; }
+  .attachment-preview-modal .attachment-preview-actions .button { padding-inline: .3rem; }
+  .attachment-preview-modal .attachment-preview-actions svg { display: none; }
+}
 .attachment-page-viewport {
   max-height: 63dvh;
   overflow: auto;
@@ -16,6 +32,17 @@
 }
 .attachment-page-surface { margin-inline: auto; }
 .attachment-page-surface :is(img, canvas:not([hidden])) { display: block; width: 100%; height: auto; }
+.file-preview-pdf-stack { box-sizing: border-box; display: grid; gap: .8rem; padding: .6rem; }
+.file-preview-pdf-page { min-width: 0; margin: 0; }
+.file-preview-pdf-page figcaption {
+  color: var(--muted);
+  font-size: .75rem;
+  font-variant-numeric: tabular-nums;
+  margin-bottom: .3rem;
+  text-align: center;
+}
+.file-preview-pdf-image { background: white; }
+.file-preview-page-error { color: #423b50; font-size: .85rem; padding: .75rem; }
 .attachment-print-frame {
   position: fixed;
   inset: 0 auto auto 0;

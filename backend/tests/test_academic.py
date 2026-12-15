@@ -5,6 +5,7 @@ from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from openpyxl import Workbook, load_workbook
 from sqlalchemy import create_engine, event
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
@@ -191,13 +192,13 @@ def test_profile_updates_and_monthly_attendance_are_scoped(client):
     assert student["first_name"] == "Demo" and student["birth_date"] == "2013-04-04" and student["sex"] == "Female"
 
     term_path = f"sections/{section}/grades/import"
-    month = (lrn, "Demo Learner", None, None, 21, 20, 7)
+    month = (lrn, "Demo Learner", None, None, 21, 22, 7)
     assert upload(client, f"{term_path}?term=1", academic.TERM_UPLOAD_COLUMNS, [month],
                   headers=adviser).json()["monthly_attendance"] == 1
     assert upload(client, f"{term_path}?term=2", academic.TERM_UPLOAD_COLUMNS, [month],
                   headers=adviser).status_code == 422
     assert client.get(endpoint, headers=adviser).json()["monthly_attendance"] == [
-        {"term": 1, "month": 7, "school_days": 21, "days_present": 20, "days_absent": 1}
+        {"term": 1, "month": 7, "school_days": 21, "days_present": 22, "days_absent": 0}
     ]
     assert client.put(f"{endpoint}/terms/1", json={"monthly_attendance": []}, headers=adviser).status_code == 200
     assert client.get(endpoint, headers=adviser).json()["monthly_attendance"] == []
@@ -206,6 +207,45 @@ def test_profile_updates_and_monthly_attendance_are_scoped(client):
     assert client.put(f"sections/{section}/adviser", json={"adviser_id": 3}).status_code == 200
     assert client.get(endpoint, headers=adviser).status_code == 404
     assert client.get(endpoint, headers={"x-test-user": "3"}).status_code == 200
+
+
+def test_existing_monthly_attendance_tables_upgrade_without_losing_rows():
+    engine = create_engine("sqlite://")
+    tables = {"monthly_attendance": "term INTEGER NOT NULL DEFAULT 1,", "workbook_attendance": ""}
+    with engine.begin() as connection:
+        connection.exec_driver_sql("PRAGMA foreign_keys=ON")
+        connection.exec_driver_sql("CREATE TABLE enrollments (id INTEGER PRIMARY KEY)")
+        connection.exec_driver_sql("INSERT INTO enrollments (id) VALUES (1)")
+        for table, term_column in tables.items():
+            connection.exec_driver_sql(f"""
+                CREATE TABLE {table} (
+                    enrollment_id INTEGER NOT NULL REFERENCES enrollments (id),
+                    month INTEGER NOT NULL,
+                    {term_column}
+                    school_days INTEGER NOT NULL,
+                    days_present INTEGER NOT NULL,
+                    PRIMARY KEY (enrollment_id, month),
+                    CONSTRAINT {table}_days CHECK (days_present BETWEEN 0 AND school_days)
+                )
+            """)
+            connection.exec_driver_sql(
+                f"INSERT INTO {table} (enrollment_id, month, school_days, days_present) VALUES (1, 7, 20, 18)"
+            )
+
+    academic.upgrade_monthly_attendance_constraints(engine)
+    academic.upgrade_monthly_attendance_constraints(engine)
+    with engine.begin() as connection:
+        for table in tables:
+            assert connection.exec_driver_sql(f"SELECT days_present FROM {table}").scalar_one() == 18
+            connection.exec_driver_sql(f"UPDATE {table} SET days_present = 21")
+            assert connection.exec_driver_sql(f"SELECT days_present FROM {table}").scalar_one() == 21
+            with pytest.raises(IntegrityError):
+                connection.exec_driver_sql(f"UPDATE {table} SET days_present = 32")
+        connection.exec_driver_sql("UPDATE monthly_attendance SET days_present = NULL")
+        assert connection.exec_driver_sql("SELECT days_present FROM monthly_attendance").scalar_one() is None
+        with pytest.raises(IntegrityError):
+            connection.exec_driver_sql("UPDATE workbook_attendance SET days_present = NULL")
+    engine.dispose()
 
 
 def test_year_activation_and_promotion_retention_and_completion(client):

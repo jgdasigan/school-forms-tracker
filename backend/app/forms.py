@@ -432,27 +432,11 @@ def record_view(detail: dict) -> dict:
         if key:
             subjects[key] = AMBIGUOUS_SUBJECT if key in subjects else subject
 
-    attendance_keys = ("school_days", "days_present", "days_absent")
-    attendance_by_month = {str(row["month"]): row for row in detail.get("monthly_attendance", [])}
-    attendance_by_term: dict[str, dict] = {}
-    for row in attendance_by_month.values():
-        term = str(row["term"])
-        totals = attendance_by_term.setdefault(term, {"term": row["term"], **dict.fromkeys(attendance_keys, 0)})
-        for key in attendance_keys:
-            totals[key] += row[key]
-    attendance_by_term.update((str(row["term"]), row) for row in detail["attendance"])
-    attendance_totals = {
-        key: sum(row[key] for row in attendance_by_term.values()) for key in attendance_keys
-    } if attendance_by_term else {}
-
     return {
         **detail,
         "student": student,
         "enrollment": enrollment,
         "subjects_by_key": subjects,
-        "attendance_by_month": attendance_by_month,
-        "attendance_by_term": attendance_by_term,
-        "attendance_totals": attendance_totals,
     }
 
 

@@ -64,6 +64,10 @@ function dateSpan(day: string, count: number) {
   return Array.from({ length: count }, (_, n) => addDays(day, n))
 }
 
+function weekFor(day: string) {
+  return dateSpan(addDays(day, -asDate(day).getUTCDay()), 7)
+}
+
 function toMinutes(value: string) {
   const [hours, minutes] = value.split(':').map(Number)
   return hours * 60 + minutes
@@ -497,7 +501,7 @@ export function Planner({ view = 'calendar' }: { view?: 'calendar' | 'tasks' }) 
   const detailTrigger = useRef<HTMLButtonElement>(null)
   const datePicker = useRef<HTMLButtonElement>(null)
   const agenda = useRef<HTMLDetailsElement>(null)
-  const week = dateSpan(addDays(selectedDay, -asDate(selectedDay).getUTCDay()), 7)
+  const week = weekFor(selectedDay)
   const calendar = usePlannerData<Occurrence[]>(view === 'calendar' ? `/planner/calendar?start=${week[0]}&end=${week[6]}` : null, revision)
   const tasks = usePlannerData<Task[]>('/planner/tasks', revision)
   const allTasks = tasks.data ?? []
@@ -653,44 +657,102 @@ export function Planner({ view = 'calendar' }: { view?: 'calendar' | 'tasks' }) 
   )
 }
 
+function PlannerAgendaEntry({ occurrence, showDate = false }: { occurrence: Occurrence; showDate?: boolean }) {
+  const timed = occurrence.kind === 'task' ? undefined : occurrence.item
+  const clock = timed?.start_time ? formatTime(toMinutes(timed.start_time)) : occurrence.kind === 'task' ? 'Due' : 'All day'
+  const minutes = timed?.start_time && timed.end_time ? toMinutes(timed.end_time) - toMinutes(timed.start_time) : 0
+  const duration = [minutes >= 60 ? `${Math.floor(minutes / 60)}h` : '', minutes % 60 ? `${minutes % 60}m` : ''].filter(Boolean).join(' ')
+  const label = occurrence.kind === 'schedule' ? 'Class' : occurrence.kind === 'event' ? 'Event' : 'Task'
+  const detail = occurrence.kind === 'schedule' ? `${occurrence.item.class_name} · ${occurrenceTime(occurrence)}`
+    : occurrence.kind === 'event' ? occurrenceTime(occurrence)
+    : taskColumns.find(column => column.status === taskStatus(occurrence.item))?.label
+
+  return (
+    <li className="planner-agenda-entry">
+      <div className="planner-agenda-time">
+        <strong>{showDate ? shortDate(occurrence.day) : clock}</strong>
+        {(showDate || duration) && <small>{showDate ? clock : duration}</small>}
+      </div>
+      <div className="planner-agenda-card" data-planner-color={occurrenceColor(occurrence)}>
+        <span className="planner-agenda-label">{label}</span>
+        <strong>{occurrence.item.title}</strong>
+        {detail && <small>{detail}</small>}
+      </div>
+    </li>
+  )
+}
+
 export function PlannerPreview() {
-  const { data, error, loading, retry } = usePlannerData<Overview>('/planner/overview')
-  const today = manilaClock().day
+  const [today] = useState(() => manilaClock().day)
+  const [selectedDay, setSelectedDay] = useState(today)
+  const week = weekFor(selectedDay)
+  const calendar = usePlannerData<Occurrence[]>(`/planner/calendar?start=${week[0]}&end=${week[6]}`)
+  const overview = usePlannerData<Overview>('/planner/overview')
+  const entries = (calendar.data ?? []).filter(entry => entry.day === selectedDay)
+  const next = selectedDay === today ? overview.data?.upcoming.find(entry => entry.day > today) : undefined
+  const tasks = overview.data?.tasks ?? []
+
   return (
     <section className="panel planner-preview" aria-labelledby="planner-preview-title">
-      <div className="panel-heading"><h2 id="planner-preview-title">Teacher planner</h2></div>
-      {error ? <LoadError error={error} retry={retry} /> : loading ? (
-        <div className="empty-state" role="status"><p>Loading planner…</p></div>
-      ) : data && (data.upcoming.length > 0 || data.tasks.length > 0) ? (
-        <div className="planner-preview-sections">
-          {data.upcoming.length > 0 && <div>
-            <h3>Upcoming</h3>
-            <ul>
-              {data.upcoming.map(occurrence => (
-                <li key={occurrenceKey(occurrence)}>
-                  <strong>{occurrence.item.title}{occurrence.kind === 'schedule' ? ` · ${occurrence.item.class_name}` : ''}</strong>
-                  <small>{occurrence.day === today ? 'Today' : shortDate(occurrence.day)} · {occurrenceTime(occurrence)}</small>
-                </li>
-              ))}
-            </ul>
-          </div>}
-          {data.tasks.length > 0 && <div>
-            <h3>Open tasks</h3>
-            <ul>
-              {data.tasks.map(task => (
-                <li key={task.id}>
-                  <strong>{task.title}</strong>
-                  <small data-overdue={!!task.due_date && task.due_date < today}>
-                    {task.due_date ? `Due ${shortDate(task.due_date)}` : 'No deadline'}
-                  </small>
-                </li>
-              ))}
-            </ul>
-          </div>}
+      <div className="panel-heading">
+        <h2 id="planner-preview-title">My Calendar</h2>
+        {/* <a className="planner-preview-link" href="#/calendar">My Calendar <ArrowUpRight size={14} aria-hidden="true" /></a> */}
+      </div>
+      <div className="planner-preview-week" role="group" aria-label="Planner week">
+        <button type="button" className="planner-preview-week-arrow" aria-label="Previous planner week"
+          onClick={() => setSelectedDay(day => addDays(day, -7))}><ChevronLeft size={16} aria-hidden="true" /></button>
+        <div className="planner-preview-days" role="group" aria-label="Choose a planner day">
+          {week.map(day => {
+            const dayEntries = (calendar.data ?? []).filter(entry => entry.day === day)
+            const dayColors = [...new Set(dayEntries.map(occurrenceColor))].slice(0, 3)
+            return (
+              <button type="button" key={day} aria-pressed={day === selectedDay} aria-current={day === today ? 'date' : undefined}
+                aria-label={`${fullDateFormat.format(asDate(day))}${dayEntries.length ? `, ${dayEntries.length} ${dayEntries.length === 1 ? 'entry' : 'entries'}` : ''}`}
+                onClick={() => setSelectedDay(day)}>
+                <span>{shortWeekdayFormat.format(asDate(day))}</span>
+                <strong>{Number(day.slice(8))}</strong>
+                <span className="planner-preview-dots" aria-hidden="true">
+                  {dayColors.map(color => <span className="planner-color-dot" key={color} data-planner-color={color} />)}
+                </span>
+              </button>
+            )
+          })}
         </div>
-      ) : (
-        <div className="empty-state"><p>No upcoming classes, events, or open tasks.</p></div>
-      )}
+        <button type="button" className="planner-preview-week-arrow" aria-label="Next planner week"
+          onClick={() => setSelectedDay(day => addDays(day, 7))}><ChevronRight size={16} aria-hidden="true" /></button>
+      </div>
+      <div className="planner-preview-sections">
+        <div className="planner-preview-day">
+          <h3 aria-live="polite">{selectedDay === today ? 'Today · ' : ''}{detailDateFormat.format(asDate(selectedDay))}</h3>
+          {calendar.error ? <LoadError error={calendar.error} retry={calendar.retry} /> : calendar.loading ? (
+            <p className="planner-preview-empty" role="status">Loading schedule…</p>
+          ) : entries.length ? (
+            <ul className="planner-agenda">{entries.map(occurrence => <PlannerAgendaEntry key={occurrenceKey(occurrence)} occurrence={occurrence} />)}</ul>
+          ) : <>
+            <p className="planner-preview-empty">Nothing scheduled for this day.</p>
+            {next && <ul className="planner-agenda" aria-label="Next on your calendar"><PlannerAgendaEntry occurrence={next} showDate /></ul>}
+          </>}
+        </div>
+        <div className="planner-preview-tasks">
+          <h3><ListTodo size={15} aria-hidden="true" /> Open tasks</h3>
+          {overview.error ? <LoadError error={overview.error} retry={overview.retry} /> : overview.loading ? (
+            <p className="planner-preview-empty" role="status">Loading tasks…</p>
+          ) : tasks.length ? (
+            <ul className="planner-agenda">
+              {tasks.map(task => {
+                const overdue = Boolean(task.due_date && task.due_date < today)
+                return (
+                  <li className="planner-agenda-card" key={task.id} data-planner-color={task.color ?? 'lavender'}>
+                    <span className="planner-agenda-label" data-overdue={overdue}>{overdue ? 'Overdue' : taskColumns.find(column => column.status === taskStatus(task))?.label}</span>
+                    <strong>{task.title}</strong>
+                    <small>{task.due_date ? `Due ${shortDate(task.due_date)}` : 'No deadline'}</small>
+                  </li>
+                )
+              })}
+            </ul>
+          ) : <p className="planner-preview-empty">No open tasks.</p>}
+        </div>
+      </div>
     </section>
   )
 }

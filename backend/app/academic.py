@@ -19,17 +19,21 @@ from sqlalchemy import (
     UniqueConstraint,
     delete,
     func,
+    inspect,
     select,
     update,
 )
+from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, Session, mapped_column
+from sqlalchemy.schema import AddConstraint
 
+from .attendance import attendance_summary
 from .auth import User, current_user, require_registrar
 from .db import Base, get_db
 from .ecr import (
-    INPUT_SHEET, EcrClass, ParsedTerm, grade_terms, read_grade_workbook, read_masterlist,
-    read_masterlist_for_year, read_sf9_signatories, read_term,
+    INPUT_SHEET, EcrClass, ParsedTerm, grade_terms, has_attendance, read_attendance,
+    read_grade_workbook, read_masterlist, read_masterlist_for_year, read_sf9_signatories, read_term,
 )
 from .spreadsheets import SheetRow, SpreadsheetValidation, read_template_rows, read_workbook, read_xlsx, workbook_response
 
@@ -208,8 +212,8 @@ class MonthlyAttendance(Base):
         CheckConstraint("term BETWEEN 1 AND 3", name="monthly_attendance_term"),
         CheckConstraint("month BETWEEN 1 AND 12", name="monthly_attendance_month"),
         CheckConstraint(
-            "school_days BETWEEN 0 AND 31 AND days_present BETWEEN 0 AND school_days",
-            name="monthly_attendance_days",
+            "school_days BETWEEN 0 AND 31 AND days_present BETWEEN 0 AND 31",
+            name="monthly_attendance_day_range",
         ),
     )
 
@@ -217,7 +221,63 @@ class MonthlyAttendance(Base):
     month: Mapped[int] = mapped_column(primary_key=True)
     term: Mapped[int]
     school_days: Mapped[int]
+    days_present: Mapped[int | None]
+
+
+class WorkbookAttendance(Base):
+    __tablename__ = "workbook_attendance"
+    __table_args__ = (
+        CheckConstraint("month BETWEEN 1 AND 12", name="workbook_attendance_month"),
+        CheckConstraint(
+            "school_days BETWEEN 0 AND 31 AND days_present BETWEEN 0 AND 31",
+            name="workbook_attendance_day_range",
+        ),
+    )
+
+    enrollment_id: Mapped[int] = mapped_column(ForeignKey("enrollments.id", ondelete="CASCADE"), primary_key=True)
+    month: Mapped[int] = mapped_column(primary_key=True)
+    school_days: Mapped[int]
     days_present: Mapped[int]
+
+
+def upgrade_monthly_attendance_constraints(engine: Engine) -> None:
+    if engine.dialect.name not in {"sqlite", "postgresql"}:
+        return
+    with engine.begin() as connection:
+        if connection.dialect.name == "sqlite":
+            # Start an explicit transaction so SQLite can roll back the table rebuild.
+            connection.exec_driver_sql("BEGIN IMMEDIATE")
+        for table in (MonthlyAttendance.__table__, WorkbookAttendance.__table__):
+            name = table.name
+            old_check = f"{name}_days"
+
+            def changes_needed():
+                inspector = inspect(connection)
+                legacy_constraint = any(check["name"] == old_check for check in inspector.get_check_constraints(name))
+                requires_nullable = table.c.days_present.nullable and any(
+                    column["name"] == "days_present" and not column["nullable"] for column in inspector.get_columns(name)
+                )
+                return legacy_constraint, requires_nullable
+
+            legacy_constraint, requires_nullable = changes_needed()
+            if not (legacy_constraint or requires_nullable):
+                continue
+            if connection.dialect.name == "postgresql":
+                connection.exec_driver_sql(f"LOCK TABLE {name} IN ACCESS EXCLUSIVE MODE")
+                legacy_constraint, requires_nullable = changes_needed()
+                if legacy_constraint:
+                    connection.exec_driver_sql(f"ALTER TABLE {name} DROP CONSTRAINT {old_check}")
+                    constraint = next(item for item in table.constraints if item.name == f"{name}_day_range")
+                    connection.execute(AddConstraint(constraint, isolate_from_table=False))
+                if requires_nullable:
+                    connection.exec_driver_sql(f"ALTER TABLE {name} ALTER COLUMN days_present DROP NOT NULL")
+            else:
+                legacy = f"{name}_legacy"
+                columns = ", ".join(column.name for column in table.columns)
+                connection.exec_driver_sql(f"ALTER TABLE {name} RENAME TO {legacy}")
+                table.create(connection)
+                connection.exec_driver_sql(f"INSERT INTO {name} ({columns}) SELECT {columns} FROM {legacy}")
+                connection.exec_driver_sql(f"DROP TABLE {legacy}")
 
 
 class FinalGrade(Base):
@@ -299,9 +359,13 @@ class AttendanceInput(Input):
         return self
 
 
-class MonthlyAttendanceInput(AttendanceInput):
+class MonthlyAttendanceInput(Input):
     month: Annotated[int, Field(ge=1, le=12)]
     school_days: Annotated[int, Field(ge=0, le=31)]
+    days_present: Annotated[int, Field(ge=0, le=31)] | None = None
+
+
+class WorkbookAttendanceInput(MonthlyAttendanceInput):
     days_present: Annotated[int, Field(ge=0, le=31)]
 
 
@@ -469,6 +533,10 @@ def enrollment_detail(db: Session, enrollment: Enrollment) -> dict:
         select(MonthlyAttendance).where(MonthlyAttendance.enrollment_id == enrollment.id)
         .order_by(MonthlyAttendance.term, MonthlyAttendance.month)
     )
+    workbook_attendance = db.scalars(
+        select(WorkbookAttendance).where(WorkbookAttendance.enrollment_id == enrollment.id)
+        .order_by(WorkbookAttendance.month)
+    )
     finals = db.scalars(
         select(FinalGrade).where(FinalGrade.enrollment_id == enrollment.id)
         .order_by(FinalGrade.subject_key)
@@ -476,6 +544,22 @@ def enrollment_detail(db: Session, enrollment: Enrollment) -> dict:
     next_enrollment = (
         db.get(Enrollment, enrollment.next_enrollment_id) if enrollment.next_enrollment_id else None
     )
+    term_rows = [
+        {"term": item.term, "school_days": item.school_days, "days_present": item.days_present,
+         "days_absent": item.school_days - item.days_present}
+        for item in attendance
+    ]
+    manual_months = [
+        {"term": item.term, "month": item.month, "school_days": item.school_days,
+         "days_present": item.days_present,
+         "days_absent": None if item.days_present is None else max(0, item.school_days - item.days_present)}
+        for item in monthly_attendance
+    ]
+    workbook_months = [
+        {"month": item.month, "school_days": item.school_days,
+         "days_present": item.days_present, "days_absent": max(0, item.school_days - item.days_present)}
+        for item in workbook_attendance
+    ]
     return {
         **_enrollment_summary(enrollment, student),
         "student": {
@@ -492,16 +576,10 @@ def enrollment_detail(db: Session, enrollment: Enrollment) -> dict:
         "grades": [
             {"term": item.term, "subject": item.subject, "grade": float(item.grade)} for item in grades
         ],
-        "attendance": [
-            {"term": item.term, "school_days": item.school_days, "days_present": item.days_present,
-             "days_absent": item.school_days - item.days_present}
-            for item in attendance
-        ],
-        "monthly_attendance": [
-            {"term": item.term, "month": item.month, "school_days": item.school_days,
-             "days_present": item.days_present, "days_absent": item.school_days - item.days_present}
-            for item in monthly_attendance
-        ],
+        "attendance": term_rows,
+        "monthly_attendance": manual_months,
+        "workbook_attendance": workbook_months,
+        **attendance_summary(term_rows, manual_months, workbook_months),
         "finals": [{"subject": item.subject, "grade": float(item.grade)} for item in finals],
         "provisional_finals": [
             {"subject": item.subject, "grade": float(item.grade)}
@@ -709,12 +787,22 @@ def import_masterlist(
     def parse(workbook: Workbook):
         roster = read_masterlist(workbook, target)
         if roster is None:
-            return read_template_rows(workbook, MASTERLIST_COLUMNS[:2], MASTERLIST_COLUMNS[2:]), [], {}
-        return roster, grade_terms(workbook) if detect_grades else [], read_sf9_signatories(workbook)
+            return read_template_rows(workbook, MASTERLIST_COLUMNS[:2], MASTERLIST_COLUMNS[2:]), {}, {}
+        return roster, _workbook_followup(workbook, detect_grades), read_sf9_signatories(workbook)
 
-    rows, available_terms, signatories = read_workbook(file, parse)
+    rows, followup, signatories = read_workbook(file, parse)
     result = _save_masterlist(db, user, section, rows, signatories, start_term)
-    return result | ({"grade_terms": available_terms} if available_terms else {})
+    return result | followup
+
+
+def _workbook_followup(workbook: Workbook, detect: bool) -> dict[str, list[int] | bool]:
+    if not detect:
+        return {}
+    terms = grade_terms(workbook)
+    followup: dict[str, list[int] | bool] = {"grade_terms": terms} if terms else {}
+    if has_attendance(workbook):
+        followup["attendance_available"] = True
+    return followup
 
 
 @router.post("/years/{id}/masterlist")
@@ -724,9 +812,9 @@ def import_masterlist_by_workbook_section(id: int, file: ExcelUpload, user: Regi
         raise HTTPException(404, "School year not found.")
     def parse(workbook: Workbook):
         target, roster = read_masterlist_for_year(workbook, year.name)
-        return target, roster, grade_terms(workbook) if detect_grades else [], read_sf9_signatories(workbook)
+        return target, roster, _workbook_followup(workbook, detect_grades), read_sf9_signatories(workbook)
 
-    target, rows, available_terms, signatories = read_workbook(file, parse)
+    target, rows, followup, signatories = read_workbook(file, parse)
     validation = SpreadsheetValidation(INPUT_SHEET)
     data = _sheet_model(
         SectionCreate, SheetRow(28, {}, INPUT_SHEET),
@@ -741,9 +829,7 @@ def import_masterlist_by_workbook_section(id: int, file: ExcelUpload, user: Regi
     if section is None:
         section = Section(**data.model_dump(), name_key=name_key)
     result = _save_masterlist(db, user, section, rows, signatories)
-    return result | {"section": _section_view(section), "section_created": section_created} | (
-        {"grade_terms": available_terms} if available_terms else {}
-    )
+    return result | {"section": _section_view(section), "section_created": section_created} | followup
 
 
 def _save_sf9_signatories(db: Session, section_id: int, names: dict[str, str]) -> None:
@@ -976,33 +1062,47 @@ def edit_term(id: int, term: Term, data: TermInput, user: Staff, db: Db):
 
 
 @router.post("/sections/{id}/grades/import")
-def import_term(id: int, term: Annotated[int, Query(ge=1, le=3)], file: ExcelUpload, user: Staff, db: Db):
+def import_term(id: int, term: Annotated[int, Query(ge=1, le=3)], file: ExcelUpload, user: Staff, db: Db, include_attendance: bool = True):
     section = _section_for_user(db, user, id)
     target = _ecr_class(db, section)
 
-    def parse(workbook: Workbook) -> tuple[ParsedTerm, dict[str, str]]:
+    def parse(workbook: Workbook):
+        attendance = read_attendance(workbook, target) if include_attendance else []
+        if attendance and term not in grade_terms(workbook):
+            return {}, attendance, read_sf9_signatories(workbook)
         ecr_term = read_term(workbook, target, term)
         if ecr_term is not None:
-            return ecr_term, read_sf9_signatories(workbook)
+            return {term: ecr_term}, attendance, read_sf9_signatories(workbook)
+        if not include_attendance:
+            raise HTTPException(422, "Retry without attendance is only available for ECR workbooks with term grades.")
         rows = read_template_rows(
             workbook, ("lrn", "subject", "grade"), ("full_name", "school_days", "days_present", "attendance_month"),
         )
-        return ParsedTerm(rows, []), {}
+        return {term: ParsedTerm(rows, [])}, [], {}
 
-    parsed, signatories = read_workbook(file, parse)
-    return _save_term_imports(db, id, {term: parsed}, signatories)[term]
+    terms, attendance, signatories = read_workbook(file, parse)
+    results, workbook_count = _save_term_imports(db, id, terms, signatories, attendance)
+    result = results.get(term, {"students": 0, "grades": 0, "attendance": 0})
+    return result | ({"workbook_attendance": workbook_count} if workbook_count else {})
 
 
 @router.post("/sections/{id}/grades/import-workbook")
-def import_grade_workbook(id: int, file: ExcelUpload, user: Staff, db: Db):
+def import_grade_workbook(
+    id: int, file: ExcelUpload, user: Staff, db: Db, include_grades: bool = True, include_attendance: bool = True,
+):
     section = _section_for_user(db, user, id)
     target = _ecr_class(db, section)
 
-    def parse(workbook: Workbook) -> tuple[dict[int, ParsedTerm], dict[str, str]]:
-        return read_grade_workbook(workbook, target), read_sf9_signatories(workbook)
+    def parse(workbook: Workbook):
+        attendance = read_attendance(workbook, target) if include_attendance else []
+        terms = read_grade_workbook(workbook, target) if include_grades and (not attendance or grade_terms(workbook)) else {}
+        if not terms and not attendance:
+            raise HTTPException(422, "The selected workbook sheets contain no grades or attendance to import.")
+        return terms, attendance, read_sf9_signatories(workbook)
 
-    terms, signatories = read_workbook(file, parse)
-    return {"terms": _save_term_imports(db, id, terms, signatories)}
+    terms, attendance, signatories = read_workbook(file, parse)
+    results, workbook_count = _save_term_imports(db, id, terms, signatories, attendance)
+    return {"terms": results} | ({"workbook_attendance": workbook_count} if workbook_count else {})
 
 
 @dataclass
@@ -1011,6 +1111,24 @@ class TermImport:
     attendance: dict[int, AttendanceInput]
     monthly: dict[tuple[int, int], MonthlyAttendanceInput]
     touched: set[int]
+
+
+def _import_learner(row: SheetRow, enrolled: dict[str, tuple[Enrollment, str]], validation: SpreadsheetValidation):
+    learner = enrolled.get(_xlsx_lrn(row.values.get("lrn")))
+    if learner is None:
+        validation.add(row.number, "lrn", "Use the LRN of a learner enrolled in this section.")
+        return None
+    record, full_name = learner
+    supplied_name = row.values.get("full_name")
+    if supplied_name is not None and (
+        not isinstance(supplied_name, str) or " ".join(supplied_name.split()).casefold() != full_name.casefold()
+    ):
+        validation.add(row.number, "full_name", "The name does not match the learner identified by the LRN.")
+        return None
+    if record.locked:
+        validation.add(row.number, "lrn", "The learner's record is locked.")
+        return None
+    return record
 
 
 def _validate_term(
@@ -1027,19 +1145,8 @@ def _validate_term(
         has_attendance = month_row or "school_days" in values or "days_present" in values
         if "grade" not in values and not has_attendance:
             continue
-        learner = enrolled.get(_xlsx_lrn(values.get("lrn")))
-        if learner is None:
-            validation.add(row.number, "lrn", "Use the LRN of a learner enrolled in this section.")
-            continue
-        record, full_name = learner
-        supplied_name = values.get("full_name")
-        if supplied_name is not None and (
-            not isinstance(supplied_name, str)
-            or " ".join(supplied_name.split()).casefold() != full_name.casefold()
-        ):
-            validation.add(row.number, "full_name", "The name does not match the learner identified by the LRN.")
-        if record.locked:
-            validation.add(row.number, "lrn", "The learner's record is locked.")
+        record = _import_learner(row, enrolled, validation)
+        if record is None:
             continue
         if record.start_term > term:
             validation.add(row.number, "lrn", "The learner was not enrolled for this term.")
@@ -1090,12 +1197,28 @@ def _validate_term(
 
 
 def _save_term_imports(
-    db: Session, section_id: int, terms: dict[int, ParsedTerm], signatories: dict[str, str],
-) -> dict[int, dict]:
+    db: Session, section_id: int, terms: dict[int, ParsedTerm], signatories: dict[str, str], workbook_rows: list[SheetRow],
+) -> tuple[dict[int, dict], int]:
     enrolled = {student.lrn: (record, student.full_name) for record, student in _class_records(db, section_id)}
     changes = {term: _validate_term(db, term, parsed.rows, enrolled) for term, parsed in terms.items()}
+    workbook_changes = {}
+    if workbook_rows:
+        validation = SpreadsheetValidation(workbook_rows[0].sheet)
+        checked: dict[int, Enrollment | None] = {}
+        for row in workbook_rows:
+            if row.number not in checked:
+                checked[row.number] = _import_learner(row, enrolled, validation)
+            record = checked[row.number]
+            if record is not None:
+                data = _sheet_model(WorkbookAttendanceInput, row, {
+                    key: row.values[key] for key in ("month", "school_days", "days_present")
+                }, validation)
+                if data is not None:
+                    workbook_changes[(record.id, data.month)] = data
+        validation.raise_if_invalid()
+    workbook_learners = {enrollment_id for enrollment_id, _ in workbook_changes}
     # Validate all terms before writing, and lock learners in one order across the whole workbook.
-    for enrollment_id in sorted(set().union(*(term.touched for term in changes.values()))):
+    for enrollment_id in sorted(workbook_learners.union(*(term.touched for term in changes.values()))):
         _write_enrollment(db, enrollment_id, locked=False)
     results = {}
     for term, edits in changes.items():
@@ -1110,9 +1233,22 @@ def _save_term_imports(
             results[term]["monthly_attendance"] = len(edits.monthly)
         if terms[term].skipped_heading_ranges:
             results[term]["skipped_heading_ranges"] = terms[term].skipped_heading_ranges
+    if workbook_changes:
+        stored = {
+            (row.enrollment_id, row.month): row for row in db.scalars(
+                select(WorkbookAttendance).where(WorkbookAttendance.enrollment_id.in_(workbook_learners))
+            )
+        }
+        for (enrollment_id, month), data in workbook_changes.items():
+            row = stored.get((enrollment_id, month))
+            if row is None:
+                db.add(WorkbookAttendance(enrollment_id=enrollment_id, **data.model_dump()))
+            else:
+                row.school_days = data.school_days
+                row.days_present = data.days_present
     _save_sf9_signatories(db, section_id, signatories)
     _commit(db)
-    return results
+    return results, len(workbook_changes)
 
 
 def _unique_subjects(grades: list[GradeInput] | list[FinalInput]) -> dict:

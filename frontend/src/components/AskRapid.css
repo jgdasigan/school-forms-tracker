@@ -1,8 +1,8 @@
 .rapid-chat-launcher,
 .rapid-chat-panel {
   position: fixed;
-  right: max(16px, env(safe-area-inset-right));
-  bottom: max(16px, env(safe-area-inset-bottom));
+  right: max(18px, env(safe-area-inset-right));
+  bottom: max(18px, env(safe-area-inset-bottom));
   z-index: 4;
   --chat-fill: light-dark(var(--accent), #6942a5);
   --chat-fill-hover: light-dark(var(--accent-hover), #7951b7);
