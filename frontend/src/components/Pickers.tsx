@@ -16,13 +16,14 @@ export type PickerFieldProps = {
 
 export function Dropdown({
   label, 'aria-label': ariaLabel, name, className = '', options, value, defaultValue, onChange,
-  required, disabled, placeholder = 'Select an option',
+  required, disabled, placeholder = 'Select an option', animateSelection = false,
 }: PickerFieldProps & {
   options: readonly Choice[]
   value?: string | number
   defaultValue?: string | number
   onChange?: (value: string) => void
   placeholder?: string
+  animateSelection?: boolean
 }) {
   return (
     <Select aria-label={ariaLabel} className={`picker-field picker-select ${className}`} name={name}
@@ -30,7 +31,7 @@ export function Dropdown({
       value={value === undefined ? undefined : options.some(option => String(option.value) === String(value)) ? String(value) : null}
       defaultValue={defaultValue === undefined ? undefined : String(defaultValue)}
       onChange={key => onChange?.(key === null ? '' : String(key))}>
-      <DropdownContent label={label} options={options} />
+      <DropdownContent label={label} options={options} animateSelection={animateSelection} />
     </Select>
   )
 }
@@ -47,12 +48,17 @@ export function MultiDropdown({ label, name, options, defaultValue, required, di
   )
 }
 
-function DropdownContent({ label, options }: { label?: ReactNode; options: readonly Choice[] }) {
+function DropdownContent({ label, options, animateSelection = false }: {
+  label?: ReactNode; options: readonly Choice[]; animateSelection?: boolean
+}) {
   return (
     <>
       {label && <Label className="picker-label">{label}</Label>}
       <Button className="picker-control picker-select-button">
-        <SelectValue className="picker-selection" />
+        <SelectValue className="picker-selection">
+          {animateSelection ? ({ selectedText, isPlaceholder, defaultChildren }) => isPlaceholder ? defaultChildren
+            : <span className="picker-selection-change" key={selectedText}>{defaultChildren}</span> : undefined}
+        </SelectValue>
         <ChevronDown size={16} aria-hidden="true" />
       </Button>
       <Popover className="picker-popover picker-options" placement="bottom start">

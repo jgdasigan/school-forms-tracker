@@ -8,6 +8,7 @@ import { ApiError, api, apiBlob, download, staffRoleLabels, type User } from './
 import { FilePreviewModal } from './components/FilePreviewModal'
 import { Modal } from './components/Modal'
 import { Dropdown } from './components/Pickers'
+import { sf10ReviewTarget } from './sf10Review'
 import './records.css'
 
 type View = 'records' | 'setup' | 'promotion' | 'grades' | 'forms'
@@ -20,6 +21,8 @@ type Attendance = { term: number; school_days: number; days_present: number }
 type MonthlyAttendance = Attendance & { month: number }
 type StudentDetail = Student & {
   student?: { sex: string | null; birth_date: string | null; age?: number | null }
+  section: Section
+  year: Year
   grades: Grade[]
   attendance: Attendance[]
   monthly_attendance: MonthlyAttendance[]
@@ -41,7 +44,7 @@ function SectionPicker({ sections, value, onChange, loading = false, includeWork
 }) {
   const choices = sectionChoices(sections)
   return <Dropdown className="rr-section-picker" label={<><UsersRound size={16} aria-hidden="true" /> Grade level &amp; section</>}
-    value={value ?? ''} disabled={!sections.length} onChange={onChange}
+    value={value ?? ''} disabled={!sections.length} onChange={onChange} animateSelection
     placeholder={loading ? 'Loading sections…' : 'No sections available'}
     options={includeWorkbook ? [...choices, workbookSectionChoice] : choices} />
 }
@@ -365,7 +368,9 @@ function MasterlistActions({ section, workbookYear, onSection, onGradeTerms, ref
 function GradeWorkspace({ section, filters, refresh, children }: {
   section?: Section; filters: ReactNode; refresh: () => void; children: (term: number) => ReactNode
 }) {
-  const [term, setTerm] = useState(1)
+  const [selection, setSelection] = useState({ sectionId: section?.id, term: 1 })
+  if (selection.sectionId !== section?.id) setSelection({ sectionId: section?.id, term: 1 })
+  const { term } = selection
   const action = useAction()
   const busy = Boolean(action.pending)
   const path = section && `/sections/${section.id}`
@@ -374,10 +379,11 @@ function GradeWorkspace({ section, filters, refresh, children }: {
       <header className="panel rr-selectors rr-grade-selectors">
         {filters}
         <Dropdown className="rr-term-picker" label={<><ClipboardList size={16} aria-hidden="true" /> Term</>}
-          value={term} disabled={!section || busy} onChange={value => setTerm(Number(value))}
+          value={term} disabled={!section || busy} onChange={value => setSelection({ sectionId: section?.id, term: Number(value) })}
           options={terms.map(value => ({ value, label: `Term ${value}` }))} />
-        {path && <div className="rr-header-tools">
-          <UploadButton label="Upload grades and attendance" busy={busy} onFile={file => void action.run('importing', async () => {
+        <div className="rr-header-tools">
+          <UploadButton label="Upload grades and attendance" busy={!path || busy} onFile={file => void action.run('importing', async () => {
+            if (!path) return
             const result = await api<GradeImportResult>(
               `${path}/grades/import?term=${term}`, { method: 'POST', body: fileBody(file) },
             )
@@ -386,7 +392,7 @@ function GradeWorkspace({ section, filters, refresh, children }: {
               `Term ${term} saved: ${result.grades} grades and ${result.attendance + (result.monthly_attendance ?? 0)} attendance entries for ${result.students} learners.`,
             )
           })} />
-        </div>}
+        </div>
       </header>
       {/* {section && <Panel title="Grade template" description="Use the RAPID template for grades and SF2 attendance, or upload an ECR workbook for the selected term. Re-upload a corrected workbook to apply revisions." icon={<FileSpreadsheet size={20} aria-hidden="true" />}>
         <div className="rr-buttons">
@@ -402,22 +408,39 @@ function GradeWorkspace({ section, filters, refresh, children }: {
   )
 }
 
-function FormDownloads({ registrar, section, detail }: { registrar: boolean } & ({ section: Section; detail?: never } | { detail: StudentDetail; section?: never })) {
+function FormDownloads({ registrar, section, detail, onRecordChange }: { registrar: boolean; onRecordChange?: () => void } & ({ section: Section; detail?: never } | { detail: StudentDetail; section?: never })) {
   const action = useAction()
+  const [sf10Review, setSf10Review] = useState<{ enrollmentId?: number }>()
+
+  function downloadForm(form: FormType) {
+    const target = section ? `sections/${section.id}` : form === 'sf9' ? detail.id : encodeURIComponent(detail.lrn)
+    const filename = `RAPID-${form.toUpperCase()}${section ? `-section-${section.id}` : ''}.pdf`
+    void action.run(form, async () => {
+      try {
+        await download(`/forms/${form}/${target}`, filename)
+      } catch (error) {
+        const review = form === 'sf10' && detail ? sf10ReviewTarget(error, detail.id) : undefined
+        if (!review) throw error
+        setSf10Review(review)
+      }
+    })
+  }
+
   return <>
     <div className="rr-buttons">
       {(registrar ? formTypes : adviserFormTypes).map(form => {
         const label = `${form.toUpperCase()}–JHS PDF`
-        const target = section ? `sections/${section.id}` : form === 'sf9' ? detail.id : encodeURIComponent(detail.lrn)
-        const filename = `RAPID-${form.toUpperCase()}${section ? `-section-${section.id}` : ''}.pdf`
         return <button className="rr-button rr-button--secondary" type="button" key={form}
           disabled={Boolean(action.pending)} aria-busy={action.pending === form}
-          onClick={() => void action.run(form, () => download(`/forms/${form}/${target}`, filename))}>
+          onClick={() => downloadForm(form)}>
           <ArrowDownToLine size={16} aria-hidden="true" /> {label}
         </button>
       })}
     </div>
     <NoticeBox notice={action.notice} />
+    {sf10Review && detail && <Sf10ReviewDialog enrollmentId={sf10Review.enrollmentId} learnerName={detail.full_name}
+      onClose={() => setSf10Review(undefined)} onRecordChange={onRecordChange}
+      downloadPdf={() => download(`/forms/sf10/${encodeURIComponent(detail.lrn)}`, 'RAPID-SF10.pdf')} />}
   </>
 }
 
@@ -568,7 +591,7 @@ function LearnerGradeEditor({ detail, term, refresh }: { detail: StudentDetail; 
   )
 }
 
-function MasterlistProfile({ detail, registrar }: { detail: StudentDetail; registrar: boolean }) {
+function MasterlistProfile({ detail, registrar, refresh }: { detail: StudentDetail; registrar: boolean; refresh: () => void }) {
   const birthDate = detail.student?.birth_date
   const finals = new Map(detail.finals.map(({ subject, grade }) => [subject, grade]))
   const rows = new Map(gradeReview(detail).map(({ subject, recorded }) => [subject, recorded]))
@@ -597,7 +620,7 @@ function MasterlistProfile({ detail, registrar }: { detail: StudentDetail; regis
         </> : <p className="rr-help">No grades are recorded for this school year.</p>}
       </div>
       <div className="rr-masterlist-footer">
-        <FormDownloads registrar={registrar} detail={detail} />
+        <FormDownloads registrar={registrar} detail={detail} onRecordChange={refresh} />
       </div>
     </Panel>
   )
@@ -618,7 +641,7 @@ function gradeReview(detail: StudentDetail) {
 }
 
 function PromotionReview({ detail, section, year, years, refresh }: {
-  detail: StudentDetail; section: Section; year: Year; years: Year[]; refresh: () => void
+  detail: StudentDetail; section: Section; year: Year; years?: Year[]; refresh: () => void
 }) {
   const action = useAction()
   const saveAction = useAction()
@@ -641,10 +664,10 @@ function PromotionReview({ detail, section, year, years, refresh }: {
     ({ subject, estimated }) => !overrides.has(subject) && (detail.start_term > 1 || estimated === null),
   )
   const busy = Boolean(action.pending || saveAction.pending)
-  const canPlace = detail.locked && detail.status === 'active' && detail.promotion_eligible !== null
+  const canPlace = Boolean(years) && detail.locked && detail.status === 'active' && detail.promotion_eligible !== null
   const completion = canPlace && detail.promotion_eligible && section.grade_level === 10
   const targetGrade = section.grade_level + Number(detail.promotion_eligible === true)
-  const nextYear = years.find((entry) => entry.start_year === year.start_year + 1)
+  const nextYear = years?.find((entry) => entry.start_year === year.start_year + 1)
   const destination = useRemote<Section[]>(canPlace && !completion && nextYear ? `/sections?year_id=${nextYear.id}` : undefined, destinationRevision)
   const sectionOptions = (destination.data ?? []).filter((entry) => entry.grade_level === targetGrade)
   const selectedTarget = sectionOptions.some((entry) => String(entry.id) === targetSection) ? targetSection : ''
@@ -840,6 +863,56 @@ function PromotionReview({ detail, section, year, years, refresh }: {
   )
 }
 
+export function Sf10ReviewDialog({ enrollmentId, learnerName, onClose, downloadPdf, onRecordChange }: {
+  enrollmentId?: number; learnerName: string; onClose: () => void; downloadPdf: () => Promise<void>; onRecordChange?: () => void
+}) {
+  const [reviewing, setReviewing] = useState(false)
+  const [revision, setRevision] = useState(0)
+  const reviewRegion = useRef<HTMLDivElement>(null)
+  const record = useRemote<StudentDetail>(reviewing && enrollmentId != null ? `/enrollments/${enrollmentId}` : undefined, revision)
+  const action = useAction()
+  const ready = record.data?.locked === true
+
+  useEffect(() => {
+    if (reviewing) reviewRegion.current?.focus({ preventScroll: true })
+  }, [reviewing])
+
+  function refreshRecord() {
+    setRevision(value => value + 1)
+    onRecordChange?.()
+  }
+
+  return (
+    <Modal wide title={ready ? 'SF10 is ready to download' : reviewing ? 'Review final grades' : 'SF10 needs locked final grades'}
+      description={reviewing
+        ? record.data ? `Academic Year ${record.data.year.name}` : learnerName
+        : <>RAPID can’t generate an SF10 for <strong>{learnerName}</strong> until at least one school year has locked final grades.</>}
+      onClose={onClose} busy={Boolean(action.pending)}
+      footer={!reviewing || ready ? dismiss => <>
+        <button className="button secondary" type="button" onClick={dismiss} disabled={Boolean(action.pending)}>{ready ? 'Done' : 'Close'}</button>
+        {!reviewing && enrollmentId != null && <button className="button primary" type="button" onClick={() => setReviewing(true)}>
+          Proceed to review details <ArrowRight size={16} aria-hidden="true" />
+        </button>}
+        {ready && <button className="button primary" type="button" disabled={Boolean(action.pending)} aria-busy={action.pending === 'downloading'}
+          onClick={() => void action.run('downloading', async () => {
+            await downloadPdf()
+            return successful('SF10 PDF downloaded.')
+          })}>
+          <ArrowDownToLine size={16} aria-hidden="true" /> {action.pending ? 'Downloading…' : 'Download SF10 PDF'}
+        </button>}
+      </> : undefined}>
+      {!reviewing ? <p className="rr-help">{enrollmentId != null
+        ? 'Review the learner’s term grades and attendance, then lock the final grades when they’re ready.'
+        : 'No enrollment is available to review. Import the learner’s masterlist or historical grades first.'}</p>
+        : <div className="rr-page rr-sf10-review" ref={reviewRegion} tabIndex={-1}>
+          <RemoteStatus busy={record.busy && !record.data} error={record.error} onRetry={() => setRevision(value => value + 1)} />
+          {record.data && <PromotionReview detail={record.data} section={record.data.section} year={record.data.year} refresh={refreshRecord} />}
+          <NoticeBox notice={action.notice} />
+        </div>}
+    </Modal>
+  )
+}
+
 const displayGrade = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 })
 
 function SectionWorkspace({ view, section, year, years, registrar, refresh, revision, roster, paginate, term }: {
@@ -875,9 +948,9 @@ function SectionWorkspace({ view, section, year, years, registrar, refresh, revi
             {detail.data && <>
               {view === 'promotion' && <PromotionReview key={selected} detail={detail.data} section={section} year={year} years={years} refresh={refresh} />}
               {view === 'grades' && <LearnerGradeEditor key={`${selected}-${term}`} detail={detail.data} term={term} refresh={refresh} />}
-              {view === 'records' && <MasterlistProfile key={selected} detail={detail.data} registrar={registrar} />}
+              {view === 'records' && <MasterlistProfile key={selected} detail={detail.data} registrar={registrar} refresh={refresh} />}
               {view === 'forms' && <Panel title={detail.data.full_name} description={`LRN ${detail.data.lrn}`} icon={<Files size={20} aria-hidden="true" />}>
-                <FormDownloads key={selected} registrar={registrar} detail={detail.data} />
+                <FormDownloads key={selected} registrar={registrar} detail={detail.data} onRecordChange={refresh} />
               </Panel>}
             </>}
           </div>
@@ -1497,7 +1570,7 @@ export function Records({ user, view, yearId, onChange }: { user: User; view: Vi
   function retry() { setRevision((value) => value + 1) }
   function refresh() { retry(); onChange?.() }
   const yearPicker = (showIcon = true) => year && (
-    <Dropdown label={<>{showIcon && <CalendarDays size={16} aria-hidden="true" />}School year</>} value={year.id}
+    <Dropdown label={<>{showIcon && <CalendarDays size={16} aria-hidden="true" />}School year</>} value={year.id} animateSelection
       onChange={value => { setYearOverride({ external: yearId, id: Number(value) }); setSectionId(undefined) }}
       options={years.map(entry => ({ value: entry.id, label: `${entry.name}${entry.active ? ' · Active' : ''}` }))} />
   )
@@ -1511,14 +1584,19 @@ export function Records({ user, view, yearId, onChange }: { user: User; view: Vi
     ? <RemoteStatus busy={sectionLoading} error={sectionResponse.error} onRetry={retry} /> : null
   const setupData = { years, year, sections, section, yearPicker, yearStatus, sectionPicker, sectionStatus, revision, onSection: setSectionId, refresh }
   function sectionContent(term = 1) {
-    return <>
-      {sectionStatus}
-      {view !== 'setup' && year && section
-        ? <SectionWorkspace key={`${view}-${section.id}`} view={view} section={section} year={year} years={years} registrar={registrar}
-          refresh={refresh} revision={revision} roster={roster} paginate={paginate} term={term} />
-        : !schoolYears.busy && !schoolYears.error && !sectionResponse.busy && !sectionResponse.error &&
-          <Empty title={year ? 'No sections available' : 'No school years yet'} standalone>{registrar ? 'Add a school year and its sections in School Year & Class Setup.' : 'Contact the administrator to check your section assignment.'}</Empty>}
-    </>
+    const loading = sectionLoading || (roster.busy && !roster.data)
+    return <div className="rr-section-content">
+      {loading ? <div className="panel rr-section-pending">
+        <p className="rr-loading" role="status">{sectionLoading ? 'Loading sections…' : 'Loading learners…'}</p>
+      </div> : <div className="rr-section-result" key={`${year?.id ?? ''}:${section?.id ?? ''}`}>
+        {sectionStatus}
+        {view !== 'setup' && year && section
+          ? <SectionWorkspace view={view} section={section} year={year} years={years} registrar={registrar}
+            refresh={refresh} revision={revision} roster={roster} paginate={paginate} term={term} />
+          : !schoolYears.busy && !schoolYears.error && !sectionResponse.busy && !sectionResponse.error &&
+            <Empty title={year ? 'No sections available' : 'No school years yet'} standalone>{registrar ? 'Add a school year and its sections in School Year & Class Setup.' : 'Contact the administrator to check your section assignment.'}</Empty>}
+      </div>}
+    </div>
   }
   return (
     <div className={`rr-page${paginate && canAccess ? ' rr-page--roster' : ''}`}>
@@ -1527,20 +1605,21 @@ export function Records({ user, view, yearId, onChange }: { user: User; view: Vi
         {view === 'setup' ? (
           <SchoolSetup registrar={registrar} {...setupData} />
         ) : view === 'grades' && year ? (
-          <GradeWorkspace key={`${year.id}-${section?.id ?? ''}`} section={section} refresh={refresh}
+          <GradeWorkspace section={section} refresh={refresh}
             filters={<>{yearPicker()}{sectionPicker}</>}>
             {sectionContent}
           </GradeWorkspace>
         ) : <>
           {(year || showMasterlistUpload) && <header className="panel rr-selectors">
             {year && <>{yearPicker()}{sectionPicker}</>}
-            {(showMasterlistUpload || (paginate && studentCount !== undefined)) && <div className="rr-header-tools">
+            {(showMasterlistUpload || (paginate && year)) && <div className="rr-header-tools">
               {showMasterlistUpload && <button type="button" className="rr-button rr-button--secondary"
                 aria-haspopup="dialog" onClick={() => setHeaderDialogOpen(true)}>
                 <Upload size={16} aria-hidden="true" /> Upload masterlist
               </button>}
-              {paginate && studentCount !== undefined && <span className="rr-badge rr-student-count">
-                <UsersRound size={15} aria-hidden="true" /> {studentCount} {studentCount === 1 ? 'student' : 'students'}
+              {paginate && year && <span className="rr-badge rr-student-count" data-pending={studentCount === undefined}
+                aria-hidden={studentCount === undefined}>
+                <UsersRound size={15} aria-hidden="true" /> {studentCount ?? '—'} {studentCount === 1 ? 'student' : 'students'}
               </span>}
             </div>}
           </header>}

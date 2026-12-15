@@ -6,7 +6,7 @@ type ModalContent = ReactNode | ((dismiss: () => void) => ReactNode)
 
 export function Modal({ title, description, children, footer, onClose, busy = false, wide = false, className }: {
   title: string
-  description?: string
+  description?: ReactNode
   children: ModalContent
   footer?: ModalContent
   onClose: () => void

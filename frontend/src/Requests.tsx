@@ -1,8 +1,11 @@
-import { useEffect, useId, useState, type FormEvent } from 'react'
+import { lazy, Suspense, useEffect, useId, useState, type FormEvent } from 'react'
 import { ArrowDownToLine, ArrowLeft, ArrowRight, CheckCircle2, ClipboardList, FileText, Plus, Search } from 'lucide-react'
 import { api, download } from './api'
 import { Modal } from './components/Modal'
 import { Dropdown } from './components/Pickers'
+import { sf10ReviewTarget } from './sf10Review'
+
+const Sf10ReviewDialog = lazy(() => import('./Records').then(module => ({ default: module.Sf10ReviewDialog })))
 
 const requestStatuses = ['Pending', 'Processing', 'Ready for Release', 'Released', 'On Hold'] as const
 type Status = typeof requestStatuses[number]
@@ -171,6 +174,7 @@ function Ticket({ item, onBack, onUpdate }: { item: RequestItem; onBack: () => v
   const [target, setTarget] = useState<Status | ''>('')
   const [recipient, setRecipient] = useState('')
   const [busy, setBusy] = useState(false)
+  const [sf10Review, setSf10Review] = useState<{ enrollmentId?: number }>()
   useEffect(() => {
     const controller = new AbortController()
     api<EventItem[]>(`/requests/${item.id}/history`, { signal: controller.signal }).then(setHistory).catch((issue: Error) => {
@@ -183,6 +187,19 @@ function Ticket({ item, onBack, onUpdate }: { item: RequestItem; onBack: () => v
     setError('')
     setBusy(true)
     try { await action() } catch (issue) { setError((issue as Error).message) } finally { setBusy(false) }
+  }
+
+  const downloadPdf = () => download(`/requests/${item.id}/pdf`, `SF10-${item.ticket}.pdf`)
+  function downloadTicket() {
+    void run(async () => {
+      try {
+        await downloadPdf()
+      } catch (issue) {
+        const review = sf10ReviewTarget(issue)
+        if (!review) throw issue
+        setSf10Review(review)
+      }
+    })
   }
 
   function update(event: FormEvent<HTMLFormElement>) {
@@ -212,7 +229,11 @@ function Ticket({ item, onBack, onUpdate }: { item: RequestItem; onBack: () => v
         <div><dt>Intake</dt><dd>{item.source} · {localDate(item.created_at)}</dd></div>
         <div className="full-field"><dt>Purpose</dt><dd>{item.purpose}</dd></div>
       </dl>
-      <button className="button secondary" disabled={busy} onClick={() => void run(() => download(`/requests/${item.id}/pdf`, `SF10-${item.ticket}.pdf`))}><ArrowDownToLine size={16} /> Download SF10 PDF</button>
+      <button className="button secondary" disabled={busy} onClick={downloadTicket}><ArrowDownToLine size={16} /> Download SF10 PDF</button>
+      {sf10Review && <Suspense fallback={<p className="muted" role="status">Opening grade review…</p>}>
+        <Sf10ReviewDialog enrollmentId={sf10Review.enrollmentId} learnerName={item.full_name}
+          onClose={() => setSf10Review(undefined)} downloadPdf={downloadPdf} />
+      </Suspense>}
       {nextStatuses[item.status].length > 0 && (
         <form className="ticket-update" onSubmit={update}>
           <Dropdown label="Move request to" value={target} onChange={value => setTarget(value as Status | '')}

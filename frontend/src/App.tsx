@@ -7,6 +7,7 @@ import {
 } from 'lucide-react'
 import { api, hasSession, setSession, staffRoleLabels, type LoginResult, type User } from './api'
 import schoolSeal from './assets/pnhs-seal.png'
+import { AskRapid } from './components/AskRapid'
 import { ThemeToggle } from './components/ThemeToggle'
 import { IntakeForm, ReleaseAudit, Requests, StatusPill, type RequestItem } from './Requests'
 
@@ -302,6 +303,7 @@ function StaffDesk({ user, view, onLogout }: { user: User; view: StaffView; onLo
           </Suspense>
         </div>
       </main>
+      <AskRapid key={user.id} role={user.role} />
     </div>
   )
 }

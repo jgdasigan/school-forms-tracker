@@ -108,24 +108,6 @@ def test_authenticated_workflow_from_masterlist_to_sf10_release(client):
         "attendance": {"school_days": 51, "days_present": 48},
         "monthly_attendance": [{"month": 2, "school_days": 20, "days_present": 17}],
     }).status_code == 200
-    locked = post(client, f"enrollments/{enrollment}/lock", registrar, finals=[{"subject": "Science", "grade": 89}])
-    assert locked["locked"] and locked["general_average"] == 89
-    assert client.put(f"enrollments/{enrollment}/terms/3", headers=adviser, json={}).status_code == 409
-
-    blank = BytesIO()
-    pdf = canvas.Canvas(blank)
-    pdf.drawString(34, 760, "Synthetic integration test worksheet")
-    pdf.save()
-    mapping = {"fields": [
-        {"page": 1, "path": "student.full_name", "x": 50, "y": 120},
-        {"page": 1, "path": "history_by_grade_level.7.subjects_by_key.science.final_grade", "x": 50, "y": 145},
-        {"page": 1, "path": "history_by_grade_level.7.attendance_by_month.2.days_present", "x": 50, "y": 170},
-    ]}
-    configured = client.post("forms/templates/sf10", headers=registrar,
-                             files={"template": ("blank.pdf", blank.getvalue(), "application/pdf")},
-                             data={"mapping": json.dumps(mapping)})
-    assert configured.status_code == 200, configured.text
-
     intake = {
         "lrn": lrn, "full_name": "Demo Learner", "last_school_year": "2026-2027",
         "purpose": "Transfer record", "receiving_school": "Another School",
@@ -140,6 +122,38 @@ def test_authenticated_workflow_from_masterlist_to_sf10_release(client):
     item = client.get("requests?status=Pending&q=Demo", headers=registrar).json()[0]
     request_path = f"requests/{item['id']}"
     assert client.get(f"{request_path}/pdf", headers=adviser).status_code == 403
+    for path in (f"{request_path}/pdf", f"forms/sf10/{lrn}"):
+        unavailable = client.get(path, headers=registrar)
+        assert unavailable.status_code == 404
+        assert unavailable.json()["detail"] == {
+            "code": "sf10_no_locked_history",
+            "message": "No locked academic history is available for this learner.",
+            "enrollment_id": enrollment,
+        }
+
+    locked = post(client, f"enrollments/{enrollment}/lock", registrar, finals=[{"subject": "Science", "grade": 89}])
+    assert locked["locked"] and locked["general_average"] == 89
+    assert client.put(f"enrollments/{enrollment}/terms/3", headers=adviser, json={}).status_code == 409
+    default_form = client.get(f"{request_path}/pdf", headers=registrar)
+    assert default_form.status_code == 200, default_form.text
+    default_pdf = PdfReader(BytesIO(default_form.content))
+    assert default_pdf.page_layout == "/OneColumn"
+    default_pages = default_pdf.pages
+    assert len(default_pages) == 2 and all("Demo Learner" in page.extract_text() for page in default_pages)
+
+    blank = BytesIO()
+    pdf = canvas.Canvas(blank)
+    pdf.drawString(34, 760, "Synthetic integration test worksheet")
+    pdf.save()
+    mapping = {"fields": [
+        {"page": 1, "path": "student.full_name", "x": 50, "y": 120},
+        {"page": 1, "path": "history_by_grade_level.7.subjects_by_key.science.final_grade", "x": 50, "y": 145},
+        {"page": 1, "path": "history_by_grade_level.7.attendance_by_month.2.days_present", "x": 50, "y": 170},
+    ]}
+    configured = client.post("forms/templates/sf10", headers=registrar,
+                             files={"template": ("blank.pdf", blank.getvalue(), "application/pdf")},
+                             data={"mapping": json.dumps(mapping)})
+    assert configured.status_code == 200, configured.text
     result = client.get(f"{request_path}/pdf", headers=registrar)
     assert result.status_code == 200, result.text
     assert result.headers["cache-control"] == "no-store"
@@ -176,6 +190,54 @@ def test_invalid_intake_never_echoes_submitted_values(client):
     response = client.post("public/requests", json={"lrn": "not-a-public-value"})
     assert response.status_code == 422
     assert "not-a-public-value" not in response.text
+
+
+def test_learner_lookup_returns_latest_visible_enrollment_without_profile_details(client):
+    admin = signed_in(client, REGISTRAR)
+    year = post(client, "years", admin, name="2026-2027", active=True)
+    section = post(client, "sections", admin, year_id=year["id"], name="Courage", grade_level=7)
+    post(client, "staff", admin, name="Test Adviser", email=ADVISER, password=PASSWORD,
+         role="adviser", section_id=section["id"])
+    adviser = signed_in(client, ADVISER)
+    next_year = post(client, "years", admin, name="2027-2028")
+    next_section = post(client, "sections", admin, year_id=next_year["id"], name="Service", grade_level=8)
+    lrn = "012345678901"
+
+    def upload(section_id, learners):
+        with BytesIO() as data:
+            workbook = Workbook()
+            workbook.active.append(["lrn", "full_name"])
+            for row in learners:
+                workbook.active.append(row)
+            workbook.save(data)
+            workbook.close()
+            response = client.post(f"sections/{section_id}/masterlist", headers=admin,
+                                   files={"file": ("masterlist.xlsx", data.getvalue())})
+        assert response.status_code == 200, response.text
+
+    upload(section["id"], [(lrn, "Demo A. Learner")])
+    upload(next_section["id"], [(lrn, "Demo A. Learner")] + [
+        (f"{index:012d}", f"Other Learner {index}") for index in range(1, 7)
+    ])
+
+    def lookup(query, headers):
+        response = client.post("students/lookup", headers=headers, json={"query": query})
+        assert response.status_code == 200, response.text
+        assert response.headers["cache-control"] == "no-store"
+        return response.json()
+
+    assert client.post("students/lookup", json={"query": lrn}).status_code == 401
+    assert lookup("learner, DEMO", adviser) == {"has_more": False, "learners": [{
+        "full_name": "Demo A. Learner", "school_year": "2026-2027",
+        "grade_level": 7, "section_name": "Courage", "locked": False,
+    }]}
+    assert lookup(lrn, adviser)["learners"][0]["section_name"] == "Courage"
+    assert lookup(lrn, admin)["learners"][0]["section_name"] == "Service"
+    assert lookup("Other Learner", adviser) == {"has_more": False, "learners": []}
+    assert lookup("%", admin)["learners"] == []
+    capped = lookup("Learner", admin)
+    assert len(capped["learners"]) == 5 and capped["has_more"]
+    assert sum(learner["full_name"] == "Demo A. Learner" for learner in capped["learners"]) == 1
 
 
 def _ecr_workbook():

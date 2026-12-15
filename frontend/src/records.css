@@ -27,6 +27,26 @@
 }
 .rr-page--roster > .rr-selectors { flex: none; }
 
+.rr-section-content,
+.rr-section-result {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: inherit;
+  min-width: 0;
+  min-height: 0;
+}
+
+.rr-section-pending {
+  display: grid;
+  flex: 1;
+  min-height: 10rem;
+  place-items: center;
+  padding: 1rem;
+}
+
+.rr-page--roster .rr-section-pending { min-height: 0; }
+
 .rr-page *,
 .rr-page *::before,
 .rr-page *::after {
@@ -103,9 +123,13 @@
 
 .rr-header-tools .rr-student-count {
   gap: 6px;
+  justify-content: center;
+  min-width: 6rem;
   padding: 6px 10px;
   font-variant-numeric: tabular-nums;
 }
+
+.rr-student-count[data-pending='true'] { visibility: hidden; }
 
 .rr-panel {
   align-content: start;
@@ -537,7 +561,12 @@ details.rr-setup-disclosure > div { padding: .25rem .75rem .65rem; }
 .rr-page-controls .icon-button:hover:not(:disabled) { background: var(--rr-tinted); }
 
 @media (prefers-reduced-motion: no-preference) {
-  .rr-paginated-table tbody { animation: rapid-fade-in var(--motion-enter) var(--motion-ease); }
+  .rr-section-result { animation: rapid-section-enter var(--motion-enter) var(--motion-ease) backwards; }
+  .rr-section-pending .rr-loading { animation: rapid-fade-in var(--motion-quick) ease-out 120ms backwards; }
+}
+
+@keyframes rapid-section-enter {
+  from { opacity: .55; translate: 0 3px; }
 }
 
 .rr-table {
@@ -596,6 +625,16 @@ details.rr-setup-disclosure > div { padding: .25rem .75rem .65rem; }
   justify-content: flex-end;
   padding-top: 8px;
 }
+
+.rr-page.rr-sf10-review {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  height: 100%;
+}
+
+.rr-sf10-review > .rr-promotion-panel { flex: 1; }
+.rr-sf10-review:focus { outline: none; }
 
 .rr-review-table { table-layout: fixed; }
 .rr-review-term-column { width: 12%; }

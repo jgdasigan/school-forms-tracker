@@ -217,13 +217,10 @@ def test_upload_byte_budget_applies_without_content_length(api, monkeypatch):
 def test_default_sf9_renders_individual_and_section_from_workbook_layout(api):
     client, _ = api
     adviser = {"X-Test-Staff": "2"}
-    registrar = {"X-Test-Staff": "1"}
     status = client.get("/api/forms/templates", headers=adviser).json()
     assert status["sf9"] == {"configured": True, "page_count": 1, "updated_at": None}
-    assert not status["sf10"]["configured"]
-    assert client.get("/api/forms/sf10/000000000001", headers=registrar).status_code == 409
 
-    template = forms.built_in_sf9()
+    template = forms.built_in_template("sf9")
     blank, = pdf_text(template.pdf)
     assert all(text in blank for text in ("PATEROS NATIONAL HIGH SCHOOL", "PERFORMANCE REPORT", "CERTIFICATE OF TRANSFER"))
     assert "2026-2027" not in blank and "sample" not in blank.casefold()
@@ -245,6 +242,63 @@ def test_default_sf9_renders_individual_and_section_from_workbook_layout(api):
     assert all(text in printed for text in ("Synthetic Learner", "000000000001", "School Year 2025-2026", "Current", "84"))
     batch = client.get("/api/forms/sf9/sections/2", headers=adviser)
     assert batch.status_code == 200 and pdf_text(batch.content) == [printed]
+
+
+def test_default_sf10_populates_both_sides_from_verified_details_and_locked_history(api):
+    client, engine = api
+    registrar = {"X-Test-Staff": "1"}
+    adviser = {"X-Test-Staff": "2"}
+    lrn = "000000000001"
+    url = f"/api/forms/sf10/{lrn}"
+    status = client.get("/api/forms/templates", headers=adviser).json()
+    assert status["sf10"] == {"configured": True, "page_count": 2, "updated_at": None}
+    assert client.get(url, headers=adviser).status_code == 403
+    assert client.get("/api/forms/sf10/000000000002", headers=registrar).status_code == 404
+
+    original = client.get(url, headers=registrar)
+    assert original.status_code == 200
+    front, back = pdf_text(original.content)
+    assert "Synthetic Learner" in front and "Synthetic Learner" in back
+    assert "Prior" in front and "Current" not in front
+    assert "84" not in front and "92" in front
+
+    with Session(engine) as db:
+        student = db.get(academic.Student, lrn)
+        student.full_name = "Amelia Reyes de León Jr."
+        student.first_name, student.middle_name = "Amelia", "Reyes"
+        student.last_name, student.extension_name = "de León", "Jr."
+        student.birth_date, student.sex = date(2011, 5, 6), "Female"
+        year_two = db.get(academic.Enrollment, 2)
+        year_two.locked, year_two.general_average = True, 86.5
+        year_two.promotion_eligible = True
+        db.add_all([
+            academic.SectionSf9Signatories(section_id=2, adviser_name="Second Adviser", school_head_name="Former Head"),
+            academic.SchoolYear(id=3, name="2026-2027", start_year=2026),
+            academic.Section(id=3, year_id=3, grade_level=9, name="Sample", name_key="sample", adviser_id=2),
+            academic.SectionSf9Signatories(section_id=3, adviser_name="Third Adviser", school_head_name="Current Head"),
+            academic.Enrollment(id=3, lrn=lrn, year_id=3, section_id=3, locked=True, promotion_eligible=False,
+                                general_average=81.25, status="retained"),
+            academic.FinalGrade(enrollment_id=2, subject_key="science", subject="Science", grade=88),
+            academic.FinalGrade(enrollment_id=3, subject_key="values education", subject="Values Education", grade=73),
+            academic.FinalGrade(enrollment_id=3, subject_key="mapeh", subject="MAPEH", grade=90),
+        ])
+        db.commit()
+
+    result = client.get(url, headers=registrar)
+    assert result.status_code == 200
+    pages = PdfReader(BytesIO(result.content)).pages
+    assert [tuple(page.mediabox) for page in pages] == [(0, 0, 612, 1008)] * 2
+    front, back = ({line.strip() for line in page.extract_text().splitlines()} for page in pages)
+    assert {
+        "Amelia", "Reyes", "de León", "Jr.", "05/06/2011", "Female", lrn,
+        "Pateros National High School", "305466", "Taguig City and Pateros", "NCR",
+        "Prior", "adviser", "Second Adviser", "92", "88", "86.5", "Passed", "Promoted",
+    }.issubset(front)
+    assert {"2026-2027", "Sample", "Third Adviser", "73", "90", "81.25", "Failed", "Retained"}.issubset(back)
+    assert "Current Head" in front and "Current Head" in back
+    assert "Former Head" not in front and "84" not in front and "84" not in back
+    batch = client.get("/api/forms/sf10/sections/2", headers=registrar)
+    assert batch.status_code == 200 and pdf_text(batch.content) == pdf_text(result.content)
 
 
 @pytest.mark.parametrize(("birth_date", "expected"), [

@@ -3,7 +3,7 @@ import re
 import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from functools import cache
 from io import BytesIO
@@ -38,6 +38,12 @@ LearnerReference = Annotated[str, Path(pattern=r"^[0-9]{12}$")]
 
 FORM_LABELS = {"sf9": "SF9", "sf10": "SF10-JHS"}
 FORM_ASSETS = FilePath(__file__).with_name("assets")
+SF10_HISTORY_SLOTS = 5
+# RAPID is a single-school register. These are the identifiers in the school's ECR header.
+SF10_SCHOOL = {
+    "name": "Pateros National High School", "id": "305466", "district": "10",
+    "division": "Taguig City and Pateros", "region": "NCR",
+}
 MAX_TEMPLATE_BYTES = 5 * 1024 * 1024
 MAX_MAPPING_BYTES = 128 * 1024
 MAX_UPLOAD_REQUEST_BYTES = MAX_TEMPLATE_BYTES + MAX_MAPPING_BYTES + 16 * 1024
@@ -450,11 +456,45 @@ def record_view(detail: dict) -> dict:
     }
 
 
-def history_view(history: list[dict]) -> dict:
-    # Academic history is ordered oldest to newest; the last entry is the current print context.
-    records = [record_view(detail) for detail in history]
+def subject_remarks(record: dict) -> dict[str, str]:
     return {
-        **records[-1],
+        key: "Passed" if subject["final_grade"] >= 75 else "Failed"
+        for key, subject in record["subjects_by_key"].items()
+        if subject is not AMBIGUOUS_SUBJECT and "final_grade" in subject
+    }
+
+
+def history_view(db: Session, history: list[dict], template: FormTemplate | BuiltInTemplate) -> dict:
+    if isinstance(template, BuiltInTemplate) and len(history) > SF10_HISTORY_SLOTS:
+        raise HTTPException(409, "This learner has more than five locked school years. Use an SF10 template with additional scholastic record sections.")
+
+    # Academic history is ordered oldest to newest; the last entry is the current print context.
+    records = []
+    for detail in history:
+        record = record_view(detail)
+        eligible, status = detail["promotion_eligible"], detail["status"]
+        promotion = {"completed": "Completed", "promoted": "Promoted", "retained": "Retained"}.get(status)
+        if promotion is None and eligible is not None:
+            promotion = "Promoted" if eligible else "Retained"
+        record["sf10"] = {
+            "school": SF10_SCHOOL,
+            **_section_signatories(db, detail["section_id"], detail["section"]["adviser_id"]),
+            "subject_remarks": subject_remarks(record),
+            "promotion_remark": promotion,
+        }
+        records.append(record)
+
+    latest = records[-1]
+    birth_date = latest["student"]["birth_date"]
+    grade = latest["grade_level"]
+    return {
+        **latest,
+        "sf10": {
+            **latest["sf10"],
+            "birth_date": date.fromisoformat(birth_date).strftime("%m/%d/%Y") if birth_date else None,
+            "next_grade": grade + 1 if latest["sf10"]["promotion_remark"] == "Promoted" and grade < 10 else None,
+            "page_count": template.page_count,
+        },
         "history": records,
         "history_by_grade_level": {str(record["grade_level"]): record for record in records},
     }
@@ -466,11 +506,7 @@ def sf9_record_view(detail: dict, signatories: dict[str, str | None]) -> dict:
     record["sf9"] = {
         "school_year_label": f"School Year {detail['school_year']}",
         **signatories,
-        "subject_remarks": {
-            key: "Passed" if subject["final_grade"] >= 75 else "Failed"
-            for key, subject in record["subjects_by_key"].items()
-            if subject is not AMBIGUOUS_SUBJECT and "final_grade" in subject
-        },
+        "subject_remarks": subject_remarks(record),
         "average_remark": None if average is None else "Passed" if average >= 75 else "Failed",
     }
     return record
@@ -523,6 +559,8 @@ def render_pdf(
         fields_by_page.setdefault(field.page, []).append((index, field))
     writer = PdfWriter()
     writer.pdf_header = reader.pdf_header
+    if form_type == "sf10":
+        writer.page_layout = "/OneColumn"
     for record in records:
         for index, original_page in enumerate(reader.pages):
             layout = layouts[index]
@@ -541,21 +579,17 @@ def render_pdf(
 
 
 @cache
-def built_in_sf9() -> BuiltInTemplate:
-    pdf = (FORM_ASSETS / "sf9.pdf").read_bytes()
-    mapping = TemplateMapping.model_validate_json((FORM_ASSETS / "sf9.json").read_bytes())
+def built_in_template(form_type: FormType) -> BuiltInTemplate:
+    pdf = (FORM_ASSETS / f"{form_type}.pdf").read_bytes()
+    mapping = TemplateMapping.model_validate_json((FORM_ASSETS / f"{form_type}.json").read_bytes())
     _, layouts, _ = read_template(pdf)
     validate_fields(mapping, layouts)
     return BuiltInTemplate(pdf, mapping, len(layouts))
 
 
-def template_or_error(db: Session, form_type: FormType) -> FormTemplate | BuiltInTemplate:
+def get_template(db: Session, form_type: FormType) -> FormTemplate | BuiltInTemplate:
     template = db.get(FormTemplate, form_type)
-    if template is not None:
-        return template
-    if form_type == "sf9":
-        return built_in_sf9()
-    raise HTTPException(409, f"Ask an administrator to configure the official {FORM_LABELS[form_type]} PDF template.")
+    return template if template is not None else built_in_template(form_type)
 
 
 def pdf_download(
@@ -582,8 +616,10 @@ def pdf_download(
 
 @router.get("/templates", response_model=dict[FormType, TemplateStatus])
 def template_status(db: Database, _user: Staff):
-    status = {form_type: TemplateStatus(configured=False) for form_type in FORM_LABELS}
-    status["sf9"] = TemplateStatus(configured=True, page_count=built_in_sf9().page_count)
+    status = {
+        form_type: TemplateStatus(configured=True, page_count=built_in_template(form_type).page_count)
+        for form_type in FORM_LABELS
+    }
     for form_type, page_count, updated_at in db.execute(
         select(FormTemplate.form_type, FormTemplate.page_count, FormTemplate.updated_at)
     ):
@@ -634,14 +670,14 @@ def upload_template(
 @router.get("/sf9/{enrollment_id}", response_class=PdfResponse, response_model=None)
 def download_sf9(enrollment_id: RecordId, db: Database, user: Staff):
     enrollment = academic.get_enrollment_for_user(db, user, enrollment_id)
-    template = template_or_error(db, "sf9")
+    template = get_template(db, "sf9")
     detail = academic.enrollment_detail(db, enrollment)
-    signatories = _sf9_signatories(db, enrollment.section_id, detail["section"]["adviser_id"])
+    signatories = _section_signatories(db, enrollment.section_id, detail["section"]["adviser_id"])
     record = sf9_record_view(detail, signatories)
     return pdf_download(template, [record], "RAPID-SF9.pdf", form_type="sf9")
 
 
-def _sf9_signatories(db: Session, section_id: int, adviser_id: int | None) -> dict[str, str | None]:
+def _section_signatories(db: Session, section_id: int, adviser_id: int | None) -> dict[str, str | None]:
     stored = db.get(academic.SectionSf9Signatories, section_id)
     adviser_name = stored.adviser_name if stored is not None else None
     if not adviser_name and adviser_id is not None:
@@ -655,11 +691,26 @@ def _sf9_signatories(db: Session, section_id: int, adviser_id: int | None) -> di
 
 @router.get("/sf10/{lrn}", response_class=PdfResponse, response_model=None)
 def download_sf10(lrn: LearnerReference, db: Database, _user: Registrar):
+    return sf10_document(db, lrn)
+
+
+def sf10_document(db: Session, lrn: str, *, review_year: str | None = None) -> Response:
     history = academic.student_history(db, lrn)
     if not history:
-        raise HTTPException(404, "No locked academic history is available for this learner.")
-    template = template_or_error(db, "sf10")
-    return pdf_download(template, [history_view(history)], "RAPID-SF10-JHS.pdf")
+        enrollment, year = academic.Enrollment, academic.SchoolYear
+        review = select(enrollment.id).join(year, year.id == enrollment.year_id).where(
+            enrollment.lrn == lrn, enrollment.locked.is_(False),
+        )
+        if review_year:
+            review = review.order_by((year.name == review_year).desc())
+        enrollment_id = db.scalar(review.order_by(year.start_year.desc()).limit(1))
+        raise HTTPException(404, {
+            "code": "sf10_no_locked_history",
+            "message": "No locked academic history is available for this learner.",
+            "enrollment_id": enrollment_id,
+        })
+    template = get_template(db, "sf10")
+    return pdf_download(template, [history_view(db, history, template)], "RAPID-SF10-JHS.pdf", form_type="sf10")
 
 
 @router.get("/{form_type}/sections/{section_id}", response_class=PdfResponse, response_model=None)
@@ -667,7 +718,7 @@ def download_section(form_type: FormType, section_id: RecordId, db: Database, us
     if form_type == "sf10":
         require_registrar(user)
     section = academic._section_for_user(db, user, section_id)
-    template = template_or_error(db, form_type)
+    template = get_template(db, form_type)
     enrollment = academic.Enrollment
     student = academic.Student
     rows = db.scalars(
@@ -681,12 +732,12 @@ def download_section(form_type: FormType, section_id: RecordId, db: Database, us
     if len(rows) > MAX_RECORDS or len(rows) * template.page_count > MAX_OUTPUT_PAGES:
         raise HTTPException(413, "This section exceeds the PDF size or page budget. Download individual forms.")
     if form_type == "sf9":
-        signatories = _sf9_signatories(db, section_id, section.adviser_id)
+        signatories = _section_signatories(db, section_id, section.adviser_id)
         records = [sf9_record_view(academic.enrollment_detail(db, row), signatories) for row in rows]
     else:
         histories = [academic.student_history(db, row.lrn) for row in rows]
         missing = sum(not history for history in histories)
         if missing:
             raise HTTPException(409, f"{missing} section learner(s) have no locked academic history. Lock their records before downloading the batch.")
-        records = [history_view(history) for history in histories]
+        records = [history_view(db, history, template) for history in histories]
     return pdf_download(template, records, f"RAPID-{FORM_LABELS[form_type]}-section-{section_id}.pdf", form_type=form_type)

@@ -212,7 +212,7 @@ def request_history(
 def request_pdf(
     request_id: int,
     db: Annotated[Session, Depends(get_db)],
-    user: Annotated[User, Depends(require_registrar)],
+    _user: Annotated[User, Depends(require_registrar)],
 ):
     entry = db.get(ReleaseRequest, request_id)
     if entry is None:
@@ -220,7 +220,7 @@ def request_pdf(
     student = db.get(academic.Student, entry.lrn)
     if student and " ".join(entry.full_name.casefold().split()) != student.full_name.casefold():
         raise HTTPException(409, "The request name does not match the learner record. Verify the request before printing.")
-    return forms.download_sf10(entry.lrn, db, user)
+    return forms.sf10_document(db, entry.lrn, review_year=entry.last_school_year)
 
 
 @router.patch("/requests/{request_id}", response_model=RequestView)

@@ -27,6 +27,9 @@
 .picker-select-button { justify-content: space-between; }
 .picker-selection { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .picker-selection[data-placeholder] { color: var(--muted); font-weight: 400; }
+@media (prefers-reduced-motion: no-preference) {
+  .picker-selection-change { animation: rapid-fade-in var(--motion-quick) ease-out backwards; }
+}
 .picker-select-button > svg { color: var(--accent); }
 .picker-field[data-open] .picker-select-button > svg { rotate: 180deg; }
 .picker-control:focus-within, .picker-field[data-open] .picker-control {

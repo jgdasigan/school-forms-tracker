@@ -18,6 +18,7 @@ from sqlalchemy import (
     String,
     UniqueConstraint,
     delete,
+    func,
     select,
     update,
 )
@@ -610,6 +611,43 @@ def assign_adviser(id: int, data: SectionAssignment, user: Registrar, db: Db):
 def section_students(id: int, user: Staff, db: Db):
     _section_for_user(db, user, id)
     return [_enrollment_summary(enrollment, student) for enrollment, student in _class_records(db, id)]
+
+
+class LearnerLookup(BaseModel):
+    query: Name
+
+
+@router.post("/students/lookup")
+def lookup_learners(data: LearnerLookup, user: Staff, db: Db):
+    # Rank only visible enrollments so a newer record in another class cannot hide a valid match.
+    matches = (
+        select(
+            Student.full_name, SchoolYear.name.label("school_year"), Section.grade_level,
+            Section.name.label("section_name"), Enrollment.locked,
+            func.row_number().over(partition_by=Student.lrn, order_by=SchoolYear.start_year.desc()).label("rank"),
+        )
+        .join(Enrollment, Enrollment.lrn == Student.lrn)
+        .join(Section, Section.id == Enrollment.section_id)
+        .join(SchoolYear, SchoolYear.id == Enrollment.year_id)
+    )
+    if user.role != "registrar":
+        matches = matches.where(Section.adviser_id == user.id)
+    if re.fullmatch(r"[0-9]{12}", data.query):
+        matches = matches.where(Student.lrn == data.query)
+    else:
+        words = data.query.replace(",", " ").split()
+        if not words:
+            return {"learners": [], "has_more": False}
+        matches = matches.where(*(Student.full_name.icontains(word, autoescape=True) for word in words))
+    latest = matches.subquery()
+    limit = 5
+    learners = db.execute(
+        select(latest.c.full_name, latest.c.school_year, latest.c.grade_level, latest.c.section_name, latest.c.locked)
+        .where(latest.c.rank == 1)
+        .order_by(latest.c.full_name, latest.c.school_year, latest.c.grade_level, latest.c.section_name)
+        .limit(limit + 1)
+    ).mappings().all()
+    return {"learners": learners[:limit], "has_more": len(learners) > limit}
 
 
 def _masterlist_workbook(id: int, rows):
