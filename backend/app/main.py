@@ -16,7 +16,7 @@ async def lifespan(_app: FastAPI):
     academic.upgrade_monthly_attendance_constraints(engine)
     planner.ensure_task_board_columns(engine)
     planner.ensure_schedule_columns(engine)
-    ensure_columns(engine, releases.ReleaseRequest.__table__, ("recipient_contact",))
+    ensure_columns(engine, releases.ReleaseRequest.__table__, ("recipient_contact", "requester_name"))
     ensure_columns(engine, releases.ReleaseEvent.__table__, ("description",))
     auth.bootstrap_registrar()
     yield

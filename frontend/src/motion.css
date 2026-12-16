@@ -96,6 +96,14 @@
     animation: rapid-check-in var(--motion-quick) var(--motion-ease) backwards;
   }
 
+  .intake-lrn-indicator[data-match="matched"] {
+    animation: rapid-receipt-check-enter 320ms var(--motion-ease) backwards;
+  }
+
+  .intake-lrn-indicator[data-match="unmatched"] {
+    animation: rapid-lrn-shake 300ms ease-out;
+  }
+
   .receipt-check {
     animation: rapid-receipt-check-enter 420ms var(--motion-ease) backwards;
   }
@@ -165,6 +173,11 @@
 
 @keyframes rapid-check-in {
   from { opacity: 0; scale: .6; }
+}
+
+@keyframes rapid-lrn-shake {
+  20%, 60% { translate: -3px 0; }
+  40%, 80% { translate: 3px 0; }
 }
 
 @keyframes rapid-receipt-check-enter {

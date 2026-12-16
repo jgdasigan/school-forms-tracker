@@ -6,7 +6,7 @@ from typing import Annotated, Literal
 from email_validator import EmailNotValidError, validate_email
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, StringConstraints, computed_field, field_serializer, field_validator
-from sqlalchemy import DateTime, ForeignKey, LargeBinary, String, func, select, update
+from sqlalchemy import DateTime, ForeignKey, LargeBinary, String, case, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, Session, column_property, mapped_column, undefer
 
@@ -49,6 +49,7 @@ class ReleaseRequest(Base):
     ticket: Mapped[str] = mapped_column(String(24), unique=True)
     lrn: Mapped[str] = mapped_column(String(12))
     full_name: Mapped[str] = mapped_column(String(160))
+    requester_name: Mapped[str | None] = mapped_column(String(160))
     level_requested: Mapped[str] = mapped_column(String(3))
     last_school_year: Mapped[str] = mapped_column(String(9))
     purpose: Mapped[str] = mapped_column(String(500))
@@ -89,13 +90,19 @@ class ReleasedDocument(Base):
     pdf: Mapped[bytes] = mapped_column(LargeBinary)
 
 
-class Intake(BaseModel):
+class LearnerReference(BaseModel):
     lrn: Annotated[str, StringConstraints(pattern=r"^[0-9]{12}$")]
-    full_name: Text
+
+
+class RequestFields(LearnerReference):
     last_school_year: Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^[0-9]{4}-[0-9]{4}$")]
     purpose: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
     receiving_school: Text
     level_requested: Literal["JHS"] = "JHS"
+
+
+class Intake(RequestFields):
+    requester_name: Text
 
 
 class PublicIntake(Intake):
@@ -161,6 +168,10 @@ class IntakeOptions(BaseModel):
     email_updates: bool
 
 
+class LearnerMatch(BaseModel):
+    matched: bool
+
+
 def utc_timestamp(value: datetime | None) -> str | None:
     if value is None:
         return None
@@ -179,14 +190,17 @@ class RequestProgress(Receipt):
 
 class PublicRequestDetails(RequestProgress):
     lrn_last_four: str
-    masked_student_name: str
+    masked_student_name: str | None
+    masked_requester_name: str | None
     pdf_available: bool
 
 
-class RequestView(Intake, RequestProgress):
+class RequestView(RequestFields, RequestProgress):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
+    full_name: str
+    requester_name: str | None
     source: str
     releasing_staff: str | None
     recipient: str | None
@@ -234,9 +248,19 @@ def new_reference() -> str:
             return f"{prefix}-{characters[3:]}"
 
 
+def intake_learner_name(db: Session, lrn: str) -> str | None:
+    return db.scalar(select(academic.Student.full_name).where(academic.Student.lrn == lrn))
+
+
 def record_intake(
     db: Session, data: Intake, source: str, user: User | None = None, *, email: str | None = None,
 ) -> ReleaseRequest:
+    learner_name = intake_learner_name(db, data.lrn)
+    if learner_name is None:
+        raise HTTPException(422, {
+            "code": "sf10_lrn_not_found",
+            "message": "No learner record matches this LRN. Check the number and try again.",
+        })
     start, end = map(int, data.last_school_year.split("-"))
     if start < 1900 or end != start + 1:
         raise HTTPException(422, "Last school year must contain consecutive years, such as 2025-2026.")
@@ -244,7 +268,9 @@ def record_intake(
     fields = data.model_dump(exclude={"source", "email"})
     for _ in range(5):
         ticket = new_reference()
-        entry = ReleaseRequest(**fields, ticket=ticket, source=source, status="Pending", created_at=now)
+        entry = ReleaseRequest(
+            **fields, full_name=learner_name, ticket=ticket, source=source, status="Pending", created_at=now,
+        )
         db.add(entry)
         try:
             db.flush()
@@ -281,7 +307,14 @@ def public_intake_options():
     return {"email_updates": smtp_settings() is not None}
 
 
-def mask_student_name(full_name: str) -> str:
+@router.post("/public/requests/lrn-check")
+def check_intake_lrn(data: LearnerReference, db: Annotated[Session, Depends(get_db)]) -> LearnerMatch:
+    return LearnerMatch(matched=intake_learner_name(db, data.lrn) is not None)
+
+
+def mask_person_name(full_name: str | None) -> str | None:
+    if not full_name:
+        return None
     masked_parts = []
     for part in full_name.split():
         letters = [character for character in part if character.isalpha()]
@@ -293,10 +326,12 @@ def mask_student_name(full_name: str) -> str:
 @router.post("/public/requests/status", response_model=PublicRequestDetails)
 def public_request_status(data: StatusLookup, db: Annotated[Session, Depends(get_db)]):
     has_pdf = select(ReleasedDocument.request_id).where(ReleasedDocument.request_id == ReleaseRequest.id).exists()
+    # Older names were supplied by the requester; do not reveal names pulled from the masterlist.
+    legacy_name = case((ReleaseRequest.requester_name.is_(None), ReleaseRequest.full_name))
     details = db.execute(select(
         ReleaseRequest.ticket, ReleaseRequest.status, ReleaseRequest.created_at, ReleaseRequest.released_at,
-        func.substr(ReleaseRequest.lrn, 9, 4).label("lrn_last_four"), ReleaseRequest.full_name,
-        ReleaseRequest.last_updated_at, has_pdf.label("pdf_available"),
+        func.substr(ReleaseRequest.lrn, 9, 4).label("lrn_last_four"), legacy_name.label("legacy_name"),
+        ReleaseRequest.requester_name, ReleaseRequest.last_updated_at, has_pdf.label("pdf_available"),
     ).where(ReleaseRequest.ticket == data.ticket.upper())).one_or_none()
     if details is None:
         raise HTTPException(404, "No request matches that reference number. Check it and try again.")
@@ -306,7 +341,8 @@ def public_request_status(data: StatusLookup, db: Annotated[Session, Depends(get
         created_at=details.created_at,
         released_at=details.released_at,
         lrn_last_four=details.lrn_last_four,
-        masked_student_name=mask_student_name(details.full_name),
+        masked_student_name=mask_person_name(details.legacy_name),
+        masked_requester_name=mask_person_name(details.requester_name),
         last_updated_at=details.last_updated_at,
         pdf_available=details.status == "Released" and details.pdf_available,
     )
@@ -486,9 +522,11 @@ def request_pdf(
 
 
 def draft_request_pdf(db: Session, entry: ReleaseRequest):
-    student = db.get(academic.Student, entry.lrn)
-    if student and " ".join(entry.full_name.casefold().split()) != " ".join(student.full_name.casefold().split()):
-        raise HTTPException(409, "The request name does not match the learner record. Verify the request before printing.")
+    if entry.requester_name is None:
+        # Older requests were not matched to the masterlist at intake.
+        student = db.get(academic.Student, entry.lrn)
+        if student and " ".join(entry.full_name.casefold().split()) != " ".join(student.full_name.casefold().split()):
+            raise HTTPException(409, "The request name does not match the learner record. Verify the request before printing.")
     return forms.sf10_document(db, entry.lrn, review_year=entry.last_school_year)
 
 

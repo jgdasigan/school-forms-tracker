@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { ArrowRight, ArrowUpRight, Check, ClipboardList, Copy, Download, Eye, FileText, Plus, Search, X } from 'lucide-react'
-import { api, apiBlob, download } from './api'
+import { api, apiBlob, ApiError, download } from './api'
 import { FilePreview, FilePreviewModal } from './components/FilePreviewModal'
 import { Modal } from './components/Modal'
 import { Dropdown } from './components/Pickers'
@@ -16,11 +16,12 @@ type Status = typeof requestStatuses[number]
 type Receipt = { ticket: string; status: Status }
 type RequestProgress = Receipt & { created_at: string; released_at: string | null }
 type RequestStatusResult = RequestProgress & {
-  lrn_last_four: string; masked_student_name: string; last_updated_at: string; pdf_available: boolean
+  lrn_last_four: string; masked_requester_name: string | null
+  last_updated_at: string; pdf_available: boolean
 }
 export type RequestItem = RequestProgress & {
   id: number; lrn: string; full_name: string; level_requested: string; last_school_year: string
-  purpose: string; receiving_school: string; source: string
+  purpose: string; receiving_school: string; requester_name: string | null; source: string
   releasing_staff: string | null; recipient: string | null; last_updated_at?: string | null
   allowed_statuses?: Status[]
 }
@@ -305,7 +306,6 @@ function ReleasedSf10Download({ ticket }: { ticket: string }) {
   }
 
   return <form className="request-delivery" onSubmit={submit}>
-    <h3 className="request-status-heading">Released SF10</h3>
     <p>Use the download code provided by the registrar to access your record.</p>
     <div className="release-download-controls">
       <input name="access_code" aria-label="Download code" type="password" autoComplete="off" maxLength={64} required disabled={busy} />
@@ -440,13 +440,13 @@ export function RequestStatusDialog({ onClose }: { onClose: () => void }) {
         <section className="request-status-details">
           <h3 className="request-status-heading">Request details</h3>
           <dl className="ticket-details">
-            <div><dt>Student name</dt><dd>{details.masked_student_name}</dd></div>
             <div>
               <dt>Learner Reference Number (LRN)</dt>
               <dd><span className="sr-only">Ending in </span><span aria-hidden="true">••••••••</span>{details.lrn_last_four}</dd>
             </div>
             <div><dt>Document requested</dt><dd>SF10 (Junior High School)</dd></div>
             <div><dt>Submitted</dt><dd><time dateTime={details.created_at}>{localDate(details.created_at)}</time></dd></div>
+            <div><dt>Requester</dt><dd>{details.masked_requester_name ?? 'Not recorded'}</dd></div>
             {details.released_at && <div><dt>Released</dt><dd><time dateTime={details.released_at}>{localDate(details.released_at)}</time></dd></div>}
           </dl>
         </section>
@@ -468,10 +468,18 @@ export function IntakeForm({ staff = false, onCreated, onSubmittingChange, formI
   const [receipt, setReceipt] = useState<Receipt | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [lrn, setLrn] = useState('')
+  const [lrnMatch, setLrnMatch] = useState<{ lrn: string; matched: boolean }>()
+  const [lrnError, setLrnError] = useState('')
   const [emailUpdates, setEmailUpdates] = useState<boolean | null>(null)
   const emailHelpId = useId()
+  const lrnErrorId = useId()
+  const lrnInput = useRef<HTMLInputElement>(null)
   const intakeHeading = useRef<HTMLHeadingElement>(null)
   const startingAnother = useRef(false)
+  const matched = lrnMatch?.lrn === lrn ? lrnMatch.matched : undefined
+  const lrnFeedback = lrnError || (matched === false ? 'No learner record matches this LRN. Check the number and try again.' : '')
+  const lrnIndicator = lrnFeedback ? 'unmatched' : matched ? 'matched' : undefined
 
   useEffect(() => {
     if (staff) return
@@ -481,6 +489,24 @@ export function IntakeForm({ staff = false, onCreated, onSubmittingChange, formI
       .catch(() => { if (!controller.signal.aborted) setEmailUpdates(false) })
     return () => controller.abort()
   }, [staff])
+
+  useEffect(() => {
+    if (receipt || !/^[0-9]{12}$/.test(lrn)) return
+    const controller = new AbortController()
+    const timer = window.setTimeout(() => {
+      void api<{ matched: boolean }>('/public/requests/lrn-check', {
+        method: 'POST', body: JSON.stringify({ lrn }), signal: controller.signal,
+      }).then(({ matched }) => {
+        if (!controller.signal.aborted) setLrnMatch({ lrn, matched })
+      }).catch(() => {
+        // A failed check is not a rejection; submission still validates the LRN.
+      })
+    }, 300)
+    return () => {
+      window.clearTimeout(timer)
+      controller.abort()
+    }
+  }, [lrn, receipt])
 
   useEffect(() => {
     if (!receipt && startingAnother.current) {
@@ -496,6 +522,7 @@ export function IntakeForm({ staff = false, onCreated, onSubmittingChange, formI
     setBusy(true)
     onSubmittingChange?.(true)
     setError('')
+    setLrnError('')
     try {
       const options = { method: 'POST', body: JSON.stringify({ ...data, level_requested: 'JHS' }) }
       if (staff) {
@@ -505,7 +532,13 @@ export function IntakeForm({ staff = false, onCreated, onSubmittingChange, formI
         setReceipt(await api<Receipt>('/public/requests', options))
       }
     } catch (issue) {
-      setError((issue as Error).message)
+      if (issue instanceof ApiError && issue.detail && typeof issue.detail === 'object'
+        && 'code' in issue.detail && issue.detail.code === 'sf10_lrn_not_found') {
+        setLrnError(issue.message)
+        lrnInput.current?.focus()
+      } else {
+        setError((issue as Error).message)
+      }
     } finally {
       setBusy(false)
       onSubmittingChange?.(false)
@@ -514,6 +547,8 @@ export function IntakeForm({ staff = false, onCreated, onSubmittingChange, formI
 
   if (receipt) return <IntakeReceipt ticket={receipt.ticket} onReset={() => {
     startingAnother.current = true
+    setLrn('')
+    setLrnMatch(undefined)
     setReceipt(null)
   }} />
 
@@ -523,11 +558,28 @@ export function IntakeForm({ staff = false, onCreated, onSubmittingChange, formI
       <p className="muted">Submit a request for a Junior High School permanent academic record.</p>
     </>}
     <form id={formId} className="intake-form" onSubmit={submit}>
-      <label className="full-field">Learner’s full name<input name="full_name" placeholder="Juan Dela Cruz" maxLength={160} autoComplete="name" required /></label>
-      <label>Learner Reference Number<input name="lrn" inputMode="numeric" pattern="[0-9]{12}" maxLength={12} placeholder="12 digits" required /></label>
+      <div className="full-field">
+        <label>Learner Reference Number (LRN)
+          <span className="intake-lrn-input">
+            <input ref={lrnInput} name="lrn" value={lrn} inputMode="numeric" pattern="[0-9]{12}" maxLength={12} placeholder="12 digits"
+              readOnly={busy} required aria-invalid={Boolean(lrnFeedback)} aria-describedby={lrnFeedback ? lrnErrorId : undefined}
+              onChange={event => {
+                setLrn(event.target.value)
+                setLrnMatch(undefined)
+                setLrnError('')
+              }} />
+            {lrnIndicator && <span className="intake-lrn-indicator" data-match={lrnIndicator} aria-hidden="true">
+              {lrnIndicator === 'matched' ? <Check size={16} /> : <X size={16} />}
+            </span>}
+          </span>
+        </label>
+        <span className="sr-only" role="status">{lrnIndicator === 'matched' ? 'Learner record found.' : ''}</span>
+        {lrnFeedback && <p id={lrnErrorId} className="notice error" role="alert">{lrnFeedback}</p>}
+      </div>
       <label>Last school year attended<input name="last_school_year" pattern="[0-9]{4}-[0-9]{4}" placeholder="2025-2026" maxLength={9} required /></label>
       <label>Level requested<input value="Junior High School (JHS)" disabled /></label>
       <label>Receiving school<input name="receiving_school" maxLength={160} required /></label>
+      <label>Requester’s name<input name="requester_name" maxLength={160} autoComplete={staff ? 'off' : 'name'} required /></label>
       {staff && <Dropdown className="full-field" label="Request source" name="source" defaultValue="Walk-in" disabled={busy}
         options={[{ value: 'Walk-in', label: 'Walk-in' }, { value: 'Letter', label: 'Letter' }]} />}
       <label className="full-field">Purpose<textarea className="intake-purpose" name="purpose" rows={3} maxLength={500} required /></label>
@@ -710,7 +762,7 @@ function ReleaseRequestDialog({ item, description, onClose, onReleased }: {
     })
   }
 
-  return <Modal title={released ? 'Download Code' : 'Release SF10'} description={released ? 'Share this download code only with the verified recipient.' : 'Releasing saves the SF10 PDF and creates a download code for the verified recipient'} className={released ? 'release-details-dialog' : undefined}
+  return <Modal title={released ? 'Download Code' : 'Release SF10'} description={released ? 'Share this download code only with the verified recipient.' : 'Enter the document recipient\'s phone number or email address'} className={released ? 'release-details-dialog' : undefined}
     onClose={onClose} busy={busy} footer={dismiss => released
       ? <button type="button" className="button secondary" onClick={dismiss} disabled={busy}>Done</button>
       : <>
@@ -748,7 +800,7 @@ function ReleaseRequestDialog({ item, description, onClose, onReleased }: {
       <label>Recipient<input name="recipient" ref={recipientInput} autoComplete="section-recipient name" maxLength={160} required disabled={busy} /></label>
       <label>Recipient contact <input name="recipient_contact" placeholder="Phone number or email address"
         aria-describedby={recipientHintId} autoComplete="off" maxLength={254} required disabled={busy} /></label>
-      <small id={recipientHintId} className="form-hint">Releasing saves the SF10 PDF and creates a download code for the verified recipient.</small>
+      <small id={recipientHintId} className="form-hint">Enter the document recipient's phone number or email address.</small>
       {error && <p className="notice error" role="alert">{error}</p>}
     </form>}
   </Modal>
@@ -862,7 +914,8 @@ function Ticket({ item, onClose, onUpdate, sidebar = false, updateStatusHref }: 
     <div><dt><strong>LRN</strong></dt><dd>{item.lrn}</dd></div>
     <div><dt><strong>Level / last school year</strong></dt><dd>{item.level_requested} · {item.last_school_year}</dd></div>
     <div><dt><strong>Receiving school</strong></dt><dd>{item.receiving_school}</dd></div>
-    <div><dt><strong>Request details</strong></dt><dd>{item.source} · {localDate(item.created_at)}</dd></div>
+    {item.requester_name && <div><dt><strong>Requester’s name</strong></dt><dd>{item.requester_name}</dd></div>}
+    <div className={item.requester_name ? 'full-field' : undefined}><dt><strong>Request details</strong></dt><dd>{item.source} · {localDate(item.created_at)}</dd></div>
     <div className="full-field"><dt><strong>Purpose</strong></dt><dd>{item.purpose}</dd></div>
   </dl>
   const previewButton = <button ref={previewTrigger} className="button secondary" type="button"
@@ -875,7 +928,8 @@ function Ticket({ item, onClose, onUpdate, sidebar = false, updateStatusHref }: 
     </a>
     : (next || released) && <button ref={statusActionTrigger} type="button" className="ticket-link" disabled={busy}
       aria-haspopup="dialog" onClick={handleStatusAction}>
-      <span>{released ? 'View download details' : `Move to ${next}`}</span> <ArrowRight size={15} aria-hidden="true" />
+      <span>{released ? 'View download details' : next === 'Released' ? 'Release request' : `Move to ${next}`}</span>
+      <ArrowRight size={15} aria-hidden="true" />
     </button>
   const historyNotice = historyError && <p className="notice error" role="alert">
     {historyError}{' '}<button className="button text" type="button" onClick={() => setHistoryAttempt(value => value + 1)}>Retry</button>

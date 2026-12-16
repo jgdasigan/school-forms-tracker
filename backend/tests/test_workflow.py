@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from openpyxl import Workbook
 from pypdf import PdfReader
 from reportlab.pdfgen import canvas
-from sqlalchemy import create_engine, inspect
+from sqlalchemy import create_engine, inspect, select
 from sqlalchemy.orm import Session
 
 from app import academic, auth, forms, main, release_mail, releases
@@ -50,6 +50,12 @@ def post(client, route, headers, **values):
     response = client.post(route, headers=headers, json=values)
     assert response.status_code in {200, 201}, response.text
     return response.json()
+
+
+def add_learner(lrn="012345678901", full_name="Demo Learner"):
+    with Session(main.engine) as db:
+        db.add(academic.Student(lrn=lrn, full_name=full_name))
+        db.commit()
 
 
 def test_adviser_creation_can_assign_an_unassigned_section(client):
@@ -109,7 +115,7 @@ def test_authenticated_workflow_from_masterlist_to_sf10_release(client, monkeypa
         "monthly_attendance": [{"month": 2, "school_days": 20, "days_present": 17}],
     }).status_code == 200
     intake = {
-        "lrn": lrn, "full_name": "Demo Learner", "last_school_year": "2026-2027",
+        "lrn": lrn, "requester_name": "Records Clerk", "last_school_year": "2026-2027",
         "purpose": "Transfer record", "receiving_school": "Another School",
     }
     receipt = post(client, "public/requests", {}, **intake)
@@ -128,9 +134,10 @@ def test_authenticated_workflow_from_masterlist_to_sf10_release(client, monkeypa
     assert client.get("release-audit", headers=adviser).status_code == 403
     assert client.get("release-audit", headers=registrar).json() == []
     item = client.get("requests?status=Pending&q=Demo", headers=registrar).json()[0]
+    assert item["full_name"] == "Demo Learner" and item["requester_name"] == "Records Clerk"
     assert lookup.json() == {
         **receipt, "created_at": item["created_at"], "released_at": None,
-        "lrn_last_four": "8901", "masked_student_name": "D••• L•••",
+        "lrn_last_four": "8901", "masked_student_name": None, "masked_requester_name": "R••• C•••",
         "last_updated_at": item["created_at"], "pdf_available": False,
     }
     request_path = f"requests/{item['id']}"
@@ -201,7 +208,7 @@ def test_authenticated_workflow_from_masterlist_to_sf10_release(client, monkeypa
     assert client.patch(request_path, headers=registrar, json={**payload, "recipient_contact": "+63 917 123 4567"}).status_code == 409
     assert post(client, "public/requests/status", {}, ticket=receipt["ticket"]) == {
         **{key: released[key] for key in ("ticket", "status", "created_at", "released_at")},
-        "lrn_last_four": "8901", "masked_student_name": "D••• L•••",
+        "lrn_last_four": "8901", "masked_student_name": None, "masked_requester_name": "R••• C•••",
         "last_updated_at": released["released_at"], "pdf_available": True,
     }
     assert client.get(delivery_path).status_code == 401
@@ -244,8 +251,13 @@ def test_authenticated_workflow_from_masterlist_to_sf10_release(client, monkeypa
     history = client.get(f"{request_path}/history", headers=registrar).json()
     assert sum(entry["status"] == "Released" for entry in history) == 1
 
-    unmatched = post(client, "public/requests", {}, **(intake | {"full_name": "Different Learner"}))
+    unmatched = post(client, "public/requests", {}, **intake)
     duplicate = client.get(f"requests?q={unmatched['ticket']}", headers=registrar).json()[0]
+    with Session(main.engine) as db:
+        legacy_request = db.get(releases.ReleaseRequest, duplicate["id"])
+        legacy_request.requester_name = None
+        legacy_request.full_name = "Different Learner"
+        db.commit()
     duplicate_path = f"requests/{duplicate['id']}"
     assert client.get(f"{duplicate_path}/pdf", headers=registrar).status_code == 409
     for status in ("Processing", "Ready for Release"):
@@ -275,9 +287,12 @@ def test_release_requires_locked_grades_for_the_requested_school_year(client):
         db.add(academic.Enrollment(lrn=lrn, year_id=previous_year["id"], section_id=previous_section["id"], locked=True))
         db.commit()
     request = post(
-        client, "requests", registrar, lrn=lrn, full_name="Demo Learner", last_school_year=current_year["name"],
+        client, "requests", registrar, lrn=lrn, requester_name="Receiving Registrar", last_school_year=current_year["name"],
         purpose="Transfer record", receiving_school="Another School", source="Walk-in",
     )
+    with Session(main.engine) as db:
+        db.get(academic.Student, lrn).full_name = "Demo Learner Corrected"
+        db.commit()
     path = f"requests/{request['id']}"
     readiness = f"{path}/release-readiness"
     assert client.get(readiness).status_code == 401
@@ -320,6 +335,7 @@ def test_release_requires_locked_grades_for_the_requested_school_year(client):
 def test_column_upgrades_preserve_older_releases_and_events(client):
     with main.engine.begin() as connection:
         connection.exec_driver_sql("ALTER TABLE release_requests DROP COLUMN recipient_contact")
+        connection.exec_driver_sql("ALTER TABLE release_requests DROP COLUMN requester_name")
         connection.exec_driver_sql("ALTER TABLE release_events DROP COLUMN description")
         connection.exec_driver_sql(
             "INSERT INTO release_requests "
@@ -333,15 +349,18 @@ def test_column_upgrades_preserve_older_releases_and_events(client):
             "SELECT id, 'Released', released_at FROM release_requests WHERE ticket = 'OLD-12345'"
         )
     for _ in range(2):
-        ensure_columns(main.engine, releases.ReleaseRequest.__table__, ("recipient_contact",))
+        ensure_columns(main.engine, releases.ReleaseRequest.__table__, ("recipient_contact", "requester_name"))
         ensure_columns(main.engine, releases.ReleaseEvent.__table__, ("description",))
-    assert "recipient_contact" in {column["name"] for column in inspect(main.engine).get_columns("release_requests")}
+    assert {"recipient_contact", "requester_name"} <= {
+        column["name"] for column in inspect(main.engine).get_columns("release_requests")
+    }
     registrar = signed_in(client, REGISTRAR)
     audit = client.get("release-audit", headers=registrar).json()
     assert len(audit) == 1
     assert audit[0]["recipient"] == "School Office" and audit[0]["recipient_contact"] is None
     assert audit[0]["pdf_available"] is False
     legacy = client.get("requests", headers=registrar).json()[0]
+    assert legacy["requester_name"] is None and legacy["full_name"] == "Demo Learner"
     assert legacy["created_at"] < legacy["last_updated_at"] == legacy["released_at"]
     legacy_event = client.get(f"requests/{legacy['id']}/history", headers=registrar).json()[0]
     assert legacy_event["status"] == "Released" and legacy_event["description"] is None
@@ -353,23 +372,73 @@ def test_invalid_intake_never_echoes_submitted_values(client):
     assert "not-a-public-value" not in response.text
 
 
-def test_public_lookup_masks_short_name_parts_and_preserves_initials(client):
+def test_public_lookup_masks_short_name_parts_for_legacy_requests(client):
+    add_learner("123456789012", "Éva   J.   Dela-Cruz  李")
     receipt = post(
-        client, "public/requests", {}, lrn="123456789012", full_name="Éva   J.   Dela-Cruz  李",
+        client, "public/requests", {}, lrn="123456789012", requester_name="Records Clerk",
         last_school_year="2026-2027", purpose="Transfer record", receiving_school="Another School",
     )
+    with Session(main.engine) as db:
+        legacy_request = db.scalars(select(releases.ReleaseRequest).where(releases.ReleaseRequest.ticket == receipt["ticket"])).one()
+        legacy_request.requester_name = None
+        db.commit()
     details = post(client, "public/requests/status", {}, ticket=receipt["ticket"])
     assert details["masked_student_name"] == "É••• ••• D••• •••"
+    assert details["masked_requester_name"] is None
     assert "full_name" not in details and "lrn" not in details
+
+
+def test_sf10_lrn_check_returns_only_a_match_and_does_not_create_requests(client):
+    lrn = "012345678901"
+    route = "public/requests/lrn-check"
+    assert post(client, route, {}, lrn=lrn) == {"matched": False}
+    add_learner(lrn)
+    assert post(client, route, {}, lrn=lrn) == {"matched": True}
+    invalid = client.post(route, json={"lrn": "not-an-lrn"})
+    assert invalid.status_code == 422 and "not-an-lrn" not in invalid.text
+    registrar = signed_in(client, REGISTRAR)
+    assert client.get("requests", headers=registrar).json() == []
+
+
+@pytest.mark.parametrize("source", ["Online", "Walk-in", "Letter"])
+def test_sf10_intake_requires_a_matching_lrn_and_uses_the_masterlist_name(client, source):
+    registrar = signed_in(client, REGISTRAR)
+    lrn = "012345678901"
+    data = {
+        "lrn": lrn, "requester_name": "  Records Clerk  ", "last_school_year": "2026-2027",
+        "purpose": "Transfer record", "receiving_school": "Another School",
+    }
+    if source == "Online":
+        route, headers = "public/requests", {}
+    else:
+        route, headers = "requests", registrar
+        data["source"] = source
+
+    unmatched = client.post(route, headers=headers, json=data)
+    assert unmatched.status_code == 422 and unmatched.json()["detail"]["code"] == "sf10_lrn_not_found"
+    assert lrn not in unmatched.text and "ticket" not in unmatched.json()
+    assert client.get("requests", headers=registrar).json() == []
+
+    add_learner(lrn, "Learner From Masterlist")
+    saved = post(client, route, headers, **data, full_name="Untrusted submitted name")
+    item, = client.get("requests", headers=registrar).json()
+    assert item["ticket"] == saved["ticket"] and item["lrn"] == lrn and item["source"] == source
+    assert item["full_name"] == "Learner From Masterlist" and item["requester_name"] == "Records Clerk"
+    if source == "Online":
+        assert set(saved) == {"ticket", "status"}
+    details = post(client, "public/requests/status", {}, ticket=saved["ticket"])
+    assert details["masked_student_name"] is None and "requester_name" not in details
+    assert details["masked_requester_name"] == "R••• C•••"
 
 
 def test_sf10_queue_sorts_submissions_before_pagination(client):
     registrar = signed_in(client, REGISTRAR)
+    add_learner(full_name="Queue Learner")
     intake = {
         "lrn": "012345678901", "last_school_year": "2026-2027", "purpose": "Transfer record",
         "receiving_school": "Another School", "source": "Walk-in",
     }
-    submissions = [post(client, "requests", registrar, full_name=name, **intake)
+    submissions = [post(client, "requests", registrar, requester_name=name, **intake)
                    for name in ("Queue later", "Queue first", "Queue second")]
     assert all(item["last_updated_at"] == item["created_at"] for item in submissions)
     ids = [item["id"] for item in submissions]
@@ -405,8 +474,9 @@ def test_registrar_can_manage_sf10_timeline_descriptions_and_entries(client):
     registrar = signed_in(client, REGISTRAR)
     post(client, "staff", registrar, email=ADVISER, password=PASSWORD, name="Test Adviser", role="adviser")
     adviser = signed_in(client, ADVISER)
+    add_learner(full_name="Timeline Learner")
     intake = {
-        "lrn": "012345678901", "full_name": "Timeline Learner", "last_school_year": "2026-2027",
+        "lrn": "012345678901", "requester_name": "Records Clerk", "last_school_year": "2026-2027",
         "purpose": "Transfer record", "receiving_school": "Another School", "source": "Walk-in",
     }
     request = post(client, "requests", registrar, **intake)
@@ -445,8 +515,9 @@ def test_registrar_can_manage_sf10_timeline_descriptions_and_entries(client):
 
 def test_sf10_rejection_is_a_terminal_alternative_to_ready_for_release(client):
     registrar = signed_in(client, REGISTRAR)
+    add_learner()
     receipt = post(
-        client, "public/requests", {}, lrn="012345678901", full_name="Demo Learner",
+        client, "public/requests", {}, lrn="012345678901", requester_name="Records Clerk",
         last_school_year="2026-2027", purpose="Transfer record", receiving_school="Another School",
     )
     request, = client.get("requests", headers=registrar).json()
@@ -476,8 +547,9 @@ def test_sf10_rejection_is_a_terminal_alternative_to_ready_for_release(client):
 
 
 def test_short_sf10_references_retry_collisions_and_accept_legacy_references(client, monkeypatch):
+    add_learner()
     intake = {
-        "lrn": "012345678901", "full_name": "Demo Learner", "last_school_year": "2026-2027",
+        "lrn": "012345678901", "requester_name": "Records Clerk", "last_school_year": "2026-2027",
         "purpose": "Transfer record", "receiving_school": "Another School",
     }
     legacy = "RPD-0A1B2C3D4E5F67"
@@ -501,8 +573,9 @@ def test_short_sf10_references_retry_collisions_and_accept_legacy_references(cli
 
 
 def test_sf10_email_updates_are_optional_and_sent_only_for_saved_changes(client, monkeypatch, caplog):
+    add_learner()
     intake = {
-        "lrn": "012345678901", "full_name": "Demo Learner", "last_school_year": "2026-2027",
+        "lrn": "012345678901", "requester_name": "Records Clerk", "last_school_year": "2026-2027",
         "purpose": "Transfer record", "receiving_school": "Another School",
     }
     address = "requester@example.com"
@@ -563,7 +636,7 @@ def test_sf10_email_updates_are_optional_and_sent_only_for_saved_changes(client,
     assert message["To"] == address and message["From"] == "records@example.com"
     body = message.get_content()
     assert receipt["ticket"] in body and "Status: Processing" in body
-    assert intake["full_name"] not in body and intake["lrn"] not in body
+    assert "Demo Learner" not in body and intake["requester_name"] not in body and intake["lrn"] not in body
 
     fail = True
     response = client.patch(paths[receipt["ticket"]], headers=registrar, json={"status": "On Hold"})
@@ -572,7 +645,7 @@ def test_sf10_email_updates_are_optional_and_sent_only_for_saved_changes(client,
     latest_event = client.get(f'{paths[receipt["ticket"]]}/history', headers=registrar).json()[-1]
     assert post(client, "public/requests/status", {}, ticket=receipt["ticket"]) == {
         "ticket": receipt["ticket"], "status": "On Hold", "created_at": saved["created_at"], "released_at": None,
-        "lrn_last_four": "8901", "masked_student_name": "D••• L•••",
+        "lrn_last_four": "8901", "masked_student_name": None, "masked_requester_name": "R••• C•••",
         "last_updated_at": latest_event["created_at"], "pdf_available": False,
     }
     assert "SMTPRecipientsRefused" in caplog.text and address not in caplog.text

@@ -324,6 +324,16 @@ small { font-size: .79rem; }
 .request-queue { display: flex; flex-direction: column; }
 .request-queue:has(> .empty-state) { flex: 1; }
 .intake-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.intake-lrn-input { position: relative; }
+.intake-lrn-input input { padding-inline-end: 2.65rem; }
+.intake-lrn-indicator {
+  position: absolute; inset-block: 0; inset-inline-end: .65rem; margin-block: auto;
+  display: grid; place-items: center; inline-size: 1.55rem; block-size: 1.55rem;
+  border-radius: 50%; pointer-events: none;
+}
+.intake-lrn-indicator[data-match="matched"] { color: var(--mint-ink); background: var(--mint); }
+.intake-lrn-indicator[data-match="unmatched"] { color: var(--error); background: var(--error-bg); }
+.intake-lrn-input input[aria-invalid="true"] { border-color: var(--error); }
 .intake-purpose { resize: none; }
 .modal .intake-form { margin-top: 0; }
 .form-hint { color: var(--muted); font-size: .76rem; font-weight: 400; line-height: 1.45; }
@@ -418,7 +428,7 @@ small { font-size: .79rem; }
 .request-timeline [aria-current] .request-timeline-marker { box-shadow: 0 0 0 3px var(--accent-soft); }
 .request-timeline time { color: var(--muted); font-size: .69rem; font-weight: 500; text-wrap: balance; }
 .request-status-details { margin-top: 1.35rem; }
-.request-status-details .ticket-details { margin: .55rem 0 0; }
+.request-status-details .ticket-details { grid-template-columns: repeat(2, minmax(0, 1fr)); margin: .55rem 0 0; }
 .request-status-updated {
   margin-block-start: .55rem; color: color-mix(in srgb, var(--muted) 90%, var(--surface));
   font-size: .6rem; text-align: left; margin-left: .3rem;
@@ -532,7 +542,7 @@ small { font-size: .79rem; }
 .release-details-dialog { width: min(28rem, calc(100% - 1.25rem)); }
 .release-summary { margin-top: 1rem; overflow-wrap: anywhere; font-size: .6rem; }
 .request-delivery { display: grid; justify-items: start; gap: .55rem; margin-top: 0; }
-.request-delivery h3 { font-size: .92rem; }
+form.request-delivery { margin-block-start: 3rem; }
 .request-delivery p { color: var(--muted); font-size: .82rem; }
 .request-delivery p.notice.error { color: var(--error); margin: 0; }
 .release-download-controls { display: grid; grid-template-columns: minmax(0, 1fr) auto; justify-self: stretch; gap: 9px; }
