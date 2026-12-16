@@ -1,31 +1,73 @@
 import json
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from lambda_handler import handler
 
 
-def invoke(path: str, token_use: str | None = None):
+def invoke(path: str, token_use: str | None = None, *, groups=None, method="GET", body=None):
+    headers = {
+        "host": "example.execute-api.ap-southeast-1.amazonaws.com",
+        "authorization": "Bearer example-access-token",
+    }
     request_context = {
         "stage": "$default",
-        "http": {"method": "GET", "path": path, "sourceIp": "192.0.2.1"},
+        "http": {"method": method, "path": path, "sourceIp": "192.0.2.1"},
     }
     if token_use:
-        request_context["authorizer"] = {"jwt": {"claims": {"token_use": token_use}}}
+        request_context["authorizer"] = {
+            "jwt": {"claims": {"token_use": token_use, "sub": "test-sub", "cognito:groups": groups}},
+        }
+    if body is not None:
+        headers["content-type"] = "application/json"
 
     return handler(
         {
             "version": "2.0",
             "rawPath": path,
             "rawQueryString": "",
-            "headers": {"host": "example.execute-api.ap-southeast-1.amazonaws.com"},
+            "headers": headers,
             "requestContext": request_context,
+            "body": json.dumps(body) if body is not None else None,
             "isBase64Encoded": False,
         },
         None,
     )
 
 
-class LambdaPilotTests(unittest.TestCase):
+class DuplicateKey(Exception):
+    pass
+
+
+class InMemoryRecordsTable:
+    def __init__(self):
+        self.items = {}
+        self.meta = SimpleNamespace(client=SimpleNamespace(
+            exceptions=SimpleNamespace(ConditionalCheckFailedException=DuplicateKey),
+        ))
+
+    def put_item(self, *, Item, ConditionExpression=None):
+        key = Item["pk"], Item["sk"]
+        if ConditionExpression and key in self.items:
+            raise DuplicateKey
+        self.items[key] = Item
+
+    def get_item(self, *, Key, ConsistentRead):
+        item = self.items.get((Key["pk"], Key["sk"]))
+        return {"Item": item} if item else {}
+
+    def query(self, *, ExpressionAttributeValues, ExclusiveStartKey=None, **_):
+        partition = ExpressionAttributeValues[":partition"]
+        items = [self.items[key] for key in sorted(self.items, reverse=True) if key[0] == partition]
+        if ExclusiveStartKey:
+            items = [item for item in items if item["sk"] < ExclusiveStartKey["sk"]]
+        if len(items) > 1:
+            return {"Items": items[:1], "LastEvaluatedKey": {"pk": partition, "sk": items[0]["sk"]}}
+        return {"Items": items}
+
+
+class LambdaWorkspaceTests(unittest.TestCase):
     def test_public_health(self):
         response = invoke("/api/health")
         self.assertEqual(response["statusCode"], 200)
@@ -37,6 +79,60 @@ class LambdaPilotTests(unittest.TestCase):
         self.assertEqual(invoke(path, "id")["statusCode"], 401)
         self.assertEqual(invoke(path, "access")["statusCode"], 200)
 
-    def test_school_routes_are_not_exposed(self):
-        self.assertEqual(invoke("/api/years", "access")["statusCode"], 404)
+    def test_unported_routes_remain_closed(self):
+        self.assertEqual(invoke("/api/sections", "access", groups="[admin]")["statusCode"], 404)
         self.assertEqual(invoke("/api/public/requests/options")["statusCode"], 404)
+
+    def test_workspace_rejects_unverified_and_unassigned_users(self):
+        for path in ("/api/auth/me", "/api/years"):
+            self.assertEqual(invoke(path)["statusCode"], 401)
+            self.assertEqual(invoke(path, "id", groups="[admin]")["statusCode"], 401)
+            self.assertEqual(invoke(path, "access", groups="[family]")["statusCode"], 403)
+
+    @patch("app.aws_workspace.cognito_client")
+    def test_profile_uses_cognito_attributes_and_verified_staff_group(self, client_factory):
+        client = client_factory.return_value
+        client.get_user.return_value = {"UserAttributes": [
+            {"Name": "sub", "Value": "test-sub"},
+            {"Name": "given_name", "Value": "Test"},
+            {"Name": "family_name", "Value": "Adviser"},
+            {"Name": "email", "Value": "adviser@example.test"},
+            {"Name": "custom:role", "Value": "registrar"},
+        ]}
+        response = invoke("/api/auth/me", "access", groups='["adviser","staff"]')
+        client.get_user.assert_called_once_with(AccessToken="example-access-token")
+        self.assertEqual(response["statusCode"], 200)
+        self.assertEqual(response["headers"]["cache-control"], "no-store")
+        self.assertEqual(json.loads(response["body"]), {
+            "id": "test-sub", "name": "Test Adviser", "email": "adviser@example.test", "role": "adviser",
+        })
+        admin = invoke("/api/auth/me", "access", groups="[adviser admin]")
+        self.assertEqual(json.loads(admin["body"])["role"], "registrar")
+        client.get_user.return_value["UserAttributes"][0]["Value"] = "different-sub"
+        self.assertEqual(invoke("/api/auth/me", "access", groups=["admin"])["statusCode"], 401)
+
+    @patch("app.aws_workspace.records_table")
+    def test_registrar_creates_and_activates_years_that_adviser_can_list(self, table_factory):
+        table_factory.return_value = InMemoryRecordsTable()
+
+        def create(name, groups="[admin]"):
+            return invoke("/api/years", "access", groups=groups, method="POST", body={"name": name})
+
+        def activate(year_id, groups="[admin]"):
+            return invoke(f"/api/years/{year_id}/activate", "access", groups=groups, method="POST")
+
+        self.assertEqual(create("2026-2027", "[adviser]")["statusCode"], 403)
+        self.assertEqual(create("2026-2028")["statusCode"], 422)
+        self.assertEqual(create("2026-2027")["statusCode"], 201)
+        self.assertEqual(create("2026-2027")["statusCode"], 409)
+        self.assertEqual(create("2027-2028")["statusCode"], 201)
+        self.assertEqual(activate(2025)["statusCode"], 404)
+        self.assertEqual(activate(2026, "[adviser]")["statusCode"], 403)
+        self.assertEqual(activate(2026)["statusCode"], 204)
+        self.assertEqual(activate(2027)["statusCode"], 204)
+        result = invoke("/api/years", "access", groups="[adviser staff]")
+        self.assertEqual(result["statusCode"], 200)
+        self.assertEqual(json.loads(result["body"]), [
+            {"id": 2027, "name": "2027-2028", "active": True},
+            {"id": 2026, "name": "2026-2027", "active": False},
+        ])

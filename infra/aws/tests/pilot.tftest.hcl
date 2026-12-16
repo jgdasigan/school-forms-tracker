@@ -15,7 +15,11 @@ run "pilot_without_cognito" {
   }
 
   assert {
-    condition     = length(aws_apigatewayv2_route.health) == 1 && aws_apigatewayv2_route.health["/api/health"].authorization_type == "NONE"
+    condition = (
+      length(aws_apigatewayv2_route.health) == 1 &&
+      aws_apigatewayv2_route.health["/api/health"].authorization_type == "NONE" &&
+      length(aws_apigatewayv2_route.workspace) == 0
+    )
     error_message = "The only route before Cognito setup must be public health."
   }
 
@@ -56,6 +60,20 @@ run "pilot_with_existing_cognito_and_no_custom_scope" {
     )
     error_message = "The authenticated health route must require the scope issued by Cognito direct sign-in."
   }
+
+  assert {
+    condition = (
+      toset(keys(aws_apigatewayv2_route.workspace)) == toset([
+        "GET /api/auth/me", "GET /api/years", "POST /api/years", "POST /api/years/{year_id}/activate",
+      ]) &&
+      alltrue([
+        for route in aws_apigatewayv2_route.workspace :
+        route.authorization_type == "JWT" &&
+        toset(route.authorization_scopes) == toset(["aws.cognito.signin.user.admin"])
+      ])
+    )
+    error_message = "Only implemented workspace routes should be public-facing, and all must require a Cognito access token."
+  }
 }
 
 run "pilot_with_manual_cognito_and_amplify" {
@@ -82,6 +100,8 @@ run "pilot_with_manual_cognito_and_amplify" {
   assert {
     condition = (
       toset(one(aws_apigatewayv2_api.api.cors_configuration).allow_origins) == var.frontend_origins &&
+      toset(one(aws_apigatewayv2_api.api.cors_configuration).allow_methods) == toset(["GET", "POST"]) &&
+      contains(one(aws_apigatewayv2_api.api.cors_configuration).allow_headers, "Content-Type") &&
       toset(one(aws_s3_bucket_cors_configuration.files[0].cors_rule).allowed_origins) == var.frontend_origins
     )
     error_message = "The API and bucket CORS allowlists must match the Amplify origin."

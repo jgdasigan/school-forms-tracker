@@ -25,6 +25,12 @@ locals {
     { "/api/health" = false },
     var.cognito == null ? {} : { "/api/health/authenticated" = true },
   )
+  workspace_routes = var.cognito == null ? {} : {
+    "GET /api/auth/me"                   = "GET/api/auth/me"
+    "GET /api/years"                     = "GET/api/years"
+    "POST /api/years"                    = "POST/api/years"
+    "POST /api/years/{year_id}/activate" = "POST/api/years/*/activate"
+  }
 }
 
 resource "aws_s3_bucket" "files" {
@@ -153,11 +159,14 @@ resource "aws_lambda_function" "api" {
   timeout          = 15
 
   environment {
-    variables = {
-      SMART_FILES_BUCKET     = aws_s3_bucket.files.bucket
-      SMART_RECORDS_TABLE    = aws_dynamodb_table.records.name
-      RAPID_FRONTEND_ORIGINS = join(",", sort(tolist(var.frontend_origins)))
-    }
+    variables = merge(
+      {
+        SMART_FILES_BUCKET     = aws_s3_bucket.files.bucket
+        SMART_RECORDS_TABLE    = aws_dynamodb_table.records.name
+        RAPID_FRONTEND_ORIGINS = join(",", sort(tolist(var.frontend_origins)))
+      },
+      var.cognito == null ? {} : { SMART_COGNITO_REGION = split("_", var.cognito.user_pool_id)[0] },
+    )
   }
 
   lifecycle {
@@ -179,8 +188,8 @@ resource "aws_apigatewayv2_api" "api" {
 
     content {
       allow_origins = cors_configuration.value
-      allow_methods = ["GET"]
-      allow_headers = ["Authorization"]
+      allow_methods = var.cognito == null ? ["GET"] : ["GET", "POST"]
+      allow_headers = var.cognito == null ? ["Authorization"] : ["Authorization", "Content-Type"]
       max_age       = 300
     }
   }
@@ -238,4 +247,25 @@ resource "aws_lambda_permission" "health" {
   function_name = aws_lambda_function.api.function_name
   principal     = "apigateway.amazonaws.com"
   source_arn    = "${aws_apigatewayv2_api.api.execution_arn}/${aws_apigatewayv2_stage.default.name}/GET${each.key}"
+}
+
+resource "aws_apigatewayv2_route" "workspace" {
+  for_each = local.workspace_routes
+
+  api_id               = aws_apigatewayv2_api.api.id
+  route_key            = each.key
+  target               = "integrations/${aws_apigatewayv2_integration.api.id}"
+  authorization_type   = "JWT"
+  authorizer_id        = aws_apigatewayv2_authorizer.cognito["staff"].id
+  authorization_scopes = [var.cognito.authorization_scope]
+}
+
+resource "aws_lambda_permission" "workspace" {
+  for_each = local.workspace_routes
+
+  statement_id  = "AllowWorkspace${substr(sha256(each.key), 0, 12)}"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.api.function_name
+  principal     = "apigateway.amazonaws.com"
+  source_arn    = "${aws_apigatewayv2_api.api.execution_arn}/${aws_apigatewayv2_stage.default.name}/${each.value}"
 }

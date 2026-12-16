@@ -1,20 +1,22 @@
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from mangum import Mangum
 
-from app.main import health
+from app.aws_workspace import access_claims, router as workspace_router
+from app.main import health, protect_record_responses, validation_error
 
-# The pilot must not run the main app's SQL startup or serve endpoints that still need SQL.
-pilot = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
-pilot.add_api_route("/api/health", health, methods=["GET"])
+# Keep the AWS entry point separate from routes that still need SQL.
+workspace = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+workspace.middleware("http")(protect_record_responses)
+workspace.add_exception_handler(RequestValidationError, validation_error)
+workspace.add_api_route("/api/health", health, methods=["GET"])
+workspace.include_router(workspace_router, prefix="/api")
 
 
-@pilot.get("/api/health/authenticated")
+@workspace.get("/api/health/authenticated")
 def authenticated_health(request: Request):
-    authorizer = request.scope["aws.event"]["requestContext"].get("authorizer") or {}
-    claims = authorizer.get("jwt", {}).get("claims", {})
-    if claims.get("token_use") != "access":
-        raise HTTPException(status_code=401, detail="A Cognito access token is required.")
+    access_claims(request)
     return health()
 
 
-handler = Mangum(pilot, lifespan="off")
+handler = Mangum(workspace, lifespan="off")
