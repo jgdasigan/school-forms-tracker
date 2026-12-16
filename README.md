@@ -73,7 +73,11 @@ SMART skips grade cells on `MALE` and `FEMALE` headings with no learner links. S
 
 For a dry run, use [SMART_ECR_upload_test.xlsx](docs/SMART_ECR_upload_test.xlsx) in a test database. It contains 40 synthetic learners and grades for all three terms. Select school year `2026-2027` and Grade 7 `COURAGE`.
 
-## Host on AWS Amplify
+## AWS Lambda pilot
+
+The [Terraform setup](infra/aws/README.md) deploys API Gateway, Lambda, private S3 storage, and DynamoDB with Amplify and Cognito configured separately. It exposes health checks only until the SQL and authentication workflows are migrated.
+
+## Host on AWS Amplify with the existing SQL backend
 
 1. Deploy the backend separately from Amplify Hosting. Build the image from the `backend` directory (`docker build -t smart-api backend` from the project root), expose port 8000 behind HTTPS, and use `/api/health` for health checks. Set `DATABASE_URL` to a persistent PostgreSQL database URL, bootstrap the administrator, and set `RAPID_FRONTEND_ORIGINS` to the exact HTTPS Amplify/custom frontend origins, comma-separated. Use a private database with backups and keep credentials in the backend service's secret configuration.
 2. Connect Amplify Hosting to a repository with this folder as its application root. The included `amplify.yml` installs the locked frontend dependencies and publishes `frontend/dist`. If this directory is nested in your repository, configure Amplify's monorepo app root accordingly and use the build spec from this directory.
