@@ -3,18 +3,21 @@ import { flushSync } from 'react-dom'
 import {
   ArrowRight, ArrowUpRight, CalendarDays, ChevronUp, ClipboardCheck, ClipboardList, FileSpreadsheet,
   FileStack, FolderOpen, GraduationCap, House, ListChecks, LogOut,
-  Menu, PanelLeftClose, School, ShieldCheck,
+  Menu, PanelLeftClose, School,
 } from 'lucide-react'
 import { api, hasSession, setSession, staffRoleLabels, type LoginResult, type User } from './api'
 import schoolSeal from './assets/pnhs-seal.png'
 import smartMark from './assets/smart-mark.svg'
 import { AskSmart } from './components/AskSmart'
+import { EntryLayout } from './components/EntryLayout'
 import { ThemeToggle } from './components/ThemeToggle'
 import { IntakeForm, ReleaseAudit, Requests, RequestStatusDialog } from './Requests'
 
 const Planner = lazy(() => import('./Planner').then(module => ({ default: module.Planner })))
 const PlannerPreview = lazy(() => import('./Planner').then(module => ({ default: module.PlannerPreview })))
 const Records = lazy(() => import('./Records').then(module => ({ default: module.Records })))
+const CognitoPilot = lazy(() => import('./components/CognitoPilot'))
+const isCognitoPilot = Boolean(import.meta.env.VITE_COGNITO_ISSUER || import.meta.env.VITE_COGNITO_CLIENT_ID)
 
 type PublicView = 'request' | 'request-status'
 type StaffView = 'overview' | 'records' | 'setup' | 'promotion' | 'grades' | 'forms' | 'releases' | 'audit' | 'calendar' | 'tasks'
@@ -95,24 +98,9 @@ type EntryProps = { view: PublicView | 'login'; onLogin: (user: User) => void; i
 
 function Entry(props: EntryProps) {
   return (
-    <div className={props.view === 'request' ? 'entry-shell' : 'entry-shell entry-shell--login'}>
-      <main className="entry-main">
-        <section className="entry-hero">
-          <div className="hero-grid" aria-hidden="true" />
-          <div className="hero-illustration" aria-hidden="true">
-            <div className="hero-sheet rear"><div /><div /><div /></div>
-            <div className="hero-sheet front"><FileStack size={31} /><span /><span /><span /></div>
-            <div className="hero-sticker"><ShieldCheck size={26} /></div>
-          </div>
-          <div className="entry-copy">
-            <h1>SMART<span aria-hidden="true">.</span></h1>
-            <p>School Forms Management and Automated Records Tracking</p>
-            <div className="entry-theme"><ThemeToggle /></div>
-          </div>
-        </section>
-        <EntryPanel key={props.view} {...props} />
-      </main>
-    </div>
+    <EntryLayout intake={props.view === 'request'}>
+      <EntryPanel key={props.view} {...props} />
+    </EntryLayout>
   )
 }
 
@@ -328,7 +316,7 @@ function StaffDesk({ user, view, query, onLogout }: { user: User; view: StaffVie
   )
 }
 
-export default function App() {
+function SchoolApp() {
   const [{ view, query }, setRoute] = useState(currentRoute)
   const [user, setUser] = useState<User | null>(null)
   const [loading, setLoading] = useState(hasSession)
@@ -401,4 +389,13 @@ export default function App() {
   if (loading) return <div className="app-loading" role="status"><Brand /><p>Opening your workspace…</p></div>
   if (!user) return <Entry view="login" onLogin={setUser} initialError={error} />
   return <StaffDesk user={user} view={accessibleStaffView(view, user)} query={query} onLogout={() => { setSession(null); setUser(null); setError(''); window.location.hash = '#/overview' }} />
+}
+
+export default function App() {
+  if (!isCognitoPilot) return <SchoolApp />
+  return (
+    <Suspense fallback={<div className="app-loading" role="status"><Brand /><p>Opening school sign-in…</p></div>}>
+      <CognitoPilot />
+    </Suspense>
+  )
 }

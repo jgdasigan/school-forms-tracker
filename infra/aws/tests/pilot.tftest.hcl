@@ -39,6 +39,25 @@ run "pilot_without_cognito" {
   }
 }
 
+run "pilot_with_existing_cognito_and_no_custom_scope" {
+  command = plan
+
+  variables {
+    cognito = {
+      user_pool_id  = "ap-southeast-2_Example"
+      app_client_id = "exampleclient"
+    }
+  }
+
+  assert {
+    condition = (
+      aws_apigatewayv2_route.health["/api/health/authenticated"].authorization_type == "JWT" &&
+      toset(aws_apigatewayv2_route.health["/api/health/authenticated"].authorization_scopes) == toset(["openid"])
+    )
+    error_message = "The authenticated health route must require the standard openid scope when no custom scope is set."
+  }
+}
+
 run "pilot_with_manual_cognito_and_amplify" {
   command = plan
 

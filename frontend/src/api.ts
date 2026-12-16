@@ -48,7 +48,8 @@ function formatDetail(value: unknown): string {
 
 async function request(path: string, options?: RequestInit) {
   const headers = new Headers(options?.headers)
-  if (token) headers.set('Authorization', `Bearer ${token}`)
+  const sessionToken = headers.has('Authorization') ? null : token
+  if (sessionToken) headers.set('Authorization', `Bearer ${sessionToken}`)
   if (typeof options?.body === 'string' && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json')
   let response: Response
   try {
@@ -59,7 +60,7 @@ async function request(path: string, options?: RequestInit) {
   }
   if (!response.ok) {
     const body = await response.json().catch(() => null)
-    if (response.status === 401 && token && path !== '/auth/login') {
+    if (response.status === 401 && sessionToken && sessionToken === token && path !== '/auth/login') {
       setSession(null)
       window.dispatchEvent(new Event('rapid:session-expired'))
     }
