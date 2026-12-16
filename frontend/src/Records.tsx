@@ -483,7 +483,7 @@ const formOptions = {
 } as const
 
 const FormPdfPreview = lazy(() => import('./LessonPdfPreview'))
-const formThumbnailSize = { width: 224, height: 184 }
+const formThumbnailSize = { width: 336, height: 264 }
 
 function FormsStep({ number, title, locked, children }: {
   number: number; title: string; locked?: boolean; children: ReactNode
@@ -500,10 +500,12 @@ function FormsStep({ number, title, locked, children }: {
 
 type FormLearnerResult = { learner: FormLearner | null; ambiguous: boolean }
 type FormLookup = { key: string } & ({ result: FormLearnerResult; failed?: never } | { result?: never; failed: true })
+type FormLookupFeedback = { message: string; detail?: string; tone?: 'error' }
 type ProcessingMode = 'batch' | 'individual'
 
-function FormsGenerationSummary({ form, year, selectedClass, learners, canGenerate, busy, onGenerate }: {
-  form?: FormType; year?: Year; selectedClass?: string; learners?: string; canGenerate: boolean; busy: boolean; onGenerate: () => void
+function FormsGenerationSummary({ form, year, selectedClass, learner, mode, feedback, feedbackId, canGenerate, busy, onGenerate }: {
+  form?: FormType; year?: Year; selectedClass?: string; learner?: FormLearner | null; mode?: ProcessingMode
+  feedback?: FormLookupFeedback; feedbackId: string; canGenerate: boolean; busy: boolean; onGenerate: () => void
 }) {
   const [expanded, setExpanded] = useState(false)
   const [attempt, setAttempt] = useState(0)
@@ -511,7 +513,7 @@ function FormsGenerationSummary({ form, year, selectedClass, learners, canGenera
   const template = useRemote<Blob>(form ? `/forms/templates/${form}/preview` : undefined, attempt, apiBlob)
   const formCode = form?.toUpperCase()
   const nextStep = !selectedClass ? 'Select a class to continue' : !form ? 'Choose a form to continue'
-    : !learners ? 'Select a learner to continue' : 'Ready to generate'
+    : canGenerate ? 'Ready to generate' : feedback?.message ?? 'Select a learner to continue'
 
   return <aside className="panel rr-forms-summary" aria-labelledby={headingId}>
     <header>
@@ -534,15 +536,29 @@ function FormsGenerationSummary({ form, year, selectedClass, learners, canGenera
       <div><dt>Form</dt><dd>{form ? formOptions[form].summary : 'None selected'}</dd></div>
       <div><dt>School year</dt><dd>{year?.name ?? 'None selected'}</dd></div>
       <div><dt>Class</dt><dd>{selectedClass ?? 'None selected'}</dd></div>
-      <div><dt>Learners</dt><dd>{learners ?? 'None selected'}</dd></div>
+      <div>
+        <dt>Learners</dt>
+        <dd>
+          {learner ? <span className="rr-summary-learner" key={learner.id} title={`LRN ${learner.lrn}`}>
+            <LearnerMatchIndicator matched />
+            <span>{learner.full_name}</span>
+          </span> : mode === 'batch' ? 'Entire section' : 'None selected'}
+        </dd>
+      </div>
     </dl>
     <footer>
-      <p className={`rr-help${selectedClass && form ? ' rr-summary-status' : ''}`}>{nextStep}</p>
-      <button className="rr-button" type="button" aria-haspopup="dialog" disabled={!canGenerate || busy} aria-busy={busy}
-        onClick={onGenerate}>{busy ? 'Generating PDF…' : `Generate ${formCode ?? 'form'}`}
-        {!busy && <ArrowRight size={15} aria-hidden="true" />}
-      </button>
-      <p className="rr-summary-note">{template.data ? 'Preview shows the blank form.' : 'Review your selection before generating.'}</p>
+      <p id={feedbackId} role="status" className={`rr-help${selectedClass && form ? ' rr-summary-status' : ''}`}
+        data-tone={canGenerate ? 'ready' : feedback?.tone}>
+        {nextStep}
+        {feedback?.detail && <span className="rr-summary-status-detail">{feedback.detail}</span>}
+      </p>
+      <div className="rr-summary-actions">
+        <button className="rr-button" type="button" aria-haspopup="dialog" disabled={!canGenerate || busy} aria-busy={busy}
+          onClick={onGenerate}>{busy ? 'Generating PDF…' : `Generate ${formCode ?? 'form'}`}
+          {!busy && <ArrowRight size={15} aria-hidden="true" />}
+        </button>
+        <p className="rr-summary-note">{template.data ? 'Preview shows the blank form.' : 'Review your selection before generating.'}</p>
+      </div>
     </footer>
     {expanded && template.data && <Modal title={`${formCode} template preview`}
       description="Blank form used to generate your document." className="attachment-preview-modal" onClose={() => setExpanded(false)}>
@@ -634,10 +650,12 @@ function FormsWorkflow({ year, sections, yearPicker, yearStatus, sectionStatus, 
     })
   }
 
-  const feedback = result?.ambiguous ? 'More than one learner matches. Enter more of the name or use the LRN.'
-    : incompleteLrn ? 'The LRN must contain 12 digits.'
-    : currentLookup?.failed ? 'Couldn’t check this class.'
-    : searchKey && !currentLookup ? 'Checking this class…'
+  const feedback: FormLookupFeedback | undefined = unmatched
+    ? { message: 'No matching learner in this class', detail: 'Check the spelling, LRN, or selected class.', tone: 'error' }
+    : result?.ambiguous ? { message: 'More than one learner matches. Enter more of the name or use the LRN.' }
+    : incompleteLrn ? { message: 'The LRN must contain 12 digits.' }
+    : currentLookup?.failed ? { message: 'Couldn’t check this class. Try searching again.', tone: 'error' }
+    : searchKey && !currentLookup ? { message: 'Checking this class…' }
     : undefined
   const canGenerate = readyForMode && (mode === 'batch' || (mode === 'individual' && Boolean(learner)))
   const selectedClass = section ? `Grade ${section.grade_level} · ${section.name}` : undefined
@@ -686,7 +704,7 @@ function FormsWorkflow({ year, sections, yearPicker, yearStatus, sectionStatus, 
     </FormsStep>
 
     <FormsStep number={3} title="Select learners" locked={!readyForMode}>
-      <div className="rr-segment" role="group" aria-label="Processing mode">
+      <div className="rr-segment rr-forms-mode" role="group" aria-label="Processing mode">
         {(['individual', 'batch'] as const).map(option => (
           <button key={option} type="button" aria-pressed={readyForMode && mode === option} disabled={!readyForMode || busy}
             onClick={() => {
@@ -724,13 +742,6 @@ function FormsWorkflow({ year, sections, yearPicker, yearStatus, sectionStatus, 
           </button>
         </div>
         <p className="rr-help">Search within {selectedClass}.</p>
-        <div id={searchFeedbackId} role="status">
-          {learner ? <div className="rr-forms-match"><strong>{learner.full_name}</strong><span>LRN {learner.lrn}</span></div>
-            : unmatched ? <div className="rr-forms-selection-message rr-forms-no-match">
-              <strong>No matching learner in this class</strong>
-              <p>Check the spelling or LRN, or choose a different class above.</p>
-            </div> : feedback && <p className="rr-help">{feedback}</p>}
-        </div>
       </form>}
       {readyForMode && mode === 'batch' && <div className="rr-forms-selection-message">
         <p>Include all learners enrolled in <strong>{selectedClass}.</strong></p>
@@ -743,7 +754,8 @@ function FormsWorkflow({ year, sections, yearPicker, yearStatus, sectionStatus, 
   return <div className="rr-forms-layout">
     {steps}
     <FormsGenerationSummary key={form} form={form} year={year} selectedClass={selectedClass}
-      learners={mode === 'batch' ? 'Entire section' : learner?.full_name} busy={busy} canGenerate={canGenerate} onGenerate={generate} />
+      learner={learner} mode={mode} feedback={feedback} feedbackId={searchFeedbackId}
+      busy={busy} canGenerate={canGenerate} onGenerate={generate} />
     {sf10Review && learner && <Sf10ReviewDialog enrollmentId={sf10Review.enrollmentId} learnerName={learner.full_name}
       onClose={() => setSf10Review(undefined)} onRecordChange={refresh}
       openPdfPreview={async () => setPreview(await loadFormPdf('sf10', { detail: learner }))} />}

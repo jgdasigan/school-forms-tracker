@@ -324,8 +324,8 @@ small { font-size: .79rem; }
 .request-queue { display: flex; flex-direction: column; }
 .request-queue:has(> .empty-state) { flex: 1; }
 .intake-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.learner-match-input { display: block; position: relative; }
-.learner-match-input input { width: 100%; padding-inline-end: 2.65rem; margin-top: 0.55rem; }
+.learner-match-input { display: block; position: relative; margin-block-start: .55rem; }
+.learner-match-input input { display: block; width: 100%; padding-inline-end: 2.65rem; }
 .learner-match-indicator {
   position: absolute; inset-block: 0; inset-inline-end: .65rem; margin-block: auto;
   display: grid; place-items: center; inline-size: 1.55rem; block-size: 1.55rem;
