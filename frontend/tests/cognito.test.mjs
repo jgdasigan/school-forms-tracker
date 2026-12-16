@@ -1,14 +1,11 @@
 import assert from 'node:assert/strict'
-import { createHash } from 'node:crypto'
 import { after, test } from 'node:test'
-import { InMemoryWebStorage } from 'oidc-client-ts'
 import { createServer } from 'vite'
 
-const appUrl = 'https://smart.example/'
-const issuer = 'https://identity.example/pool'
-const hosted = 'https://login.example'
+const poolId = 'ap-southeast-2_Example'
+const endpoint = 'https://cognito-idp.ap-southeast-2.amazonaws.com'
 const apiUrl = 'https://api.example'
-const clientId = 'public-test-client'
+const clientId = 'examplepublicclient'
 
 const vite = await createServer({
   configFile: false,
@@ -17,119 +14,102 @@ const vite = await createServer({
   server: { middlewareMode: true, ws: false, watch: null },
   optimizeDeps: { noDiscovery: true },
   define: {
-    'import.meta.env.VITE_COGNITO_ISSUER': JSON.stringify(issuer),
+    'import.meta.env.VITE_COGNITO_USER_POOL_ID': JSON.stringify(poolId),
     'import.meta.env.VITE_COGNITO_CLIENT_ID': JSON.stringify(clientId),
     'import.meta.env.VITE_API_URL': JSON.stringify(apiUrl),
   },
 })
 after(() => vite.close())
 
-function installBrowser(t, url = appUrl) {
-  const browser = new EventTarget()
-  let address = new URL(url)
-  browser.location = {
-    get href() { return address.href },
-    get origin() { return address.origin },
-    assign(value) {
-      address = new URL(value)
-      browser.dispatchEvent(new Event('pageshow'))
-    },
+function installBrowser(t) {
+  const data = new Map()
+  const storage = {
+    getItem: key => data.get(key) ?? null,
+    setItem: (key, value) => data.set(key, value),
+    removeItem: key => data.delete(key),
+    clear: () => data.clear(),
   }
-  browser.history = { replaceState: (_, __, value) => { address = new URL(value) } }
-  browser.sessionStorage = new InMemoryWebStorage()
-  browser.self = browser
-  t.mock.method(globalThis, 'fetch')
   const globals = ['window', 'sessionStorage'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)])
   Object.defineProperties(globalThis, {
-    window: { configurable: true, value: browser },
-    sessionStorage: { configurable: true, value: browser.sessionStorage },
+    window: { configurable: true, value: { sessionStorage: storage } },
+    sessionStorage: { configurable: true, value: storage },
   })
+  t.mock.method(globalThis, 'fetch')
   t.after(() => {
     for (const [key, descriptor] of globals) {
       if (descriptor) Object.defineProperty(globalThis, key, descriptor)
       else delete globalThis[key]
     }
   })
-  return browser
 }
 
-test('hosted sign-in uses PKCE, redeems the callback once, and signs out through Cognito', async t => {
-  const browser = installBrowser(t)
-  let authorization
-  let tokenRequests = 0
-  let revoked = false
-  globalThis.fetch.mock.mockImplementation(async (url, options) => {
-    if (url === `${issuer}/.well-known/openid-configuration`) {
+test('direct SRP sign-in completes the first-login password change before storing an access token', async t => {
+  installBrowser(t)
+  const requests = []
+  const email = 'teacher@example.test'
+  const temporaryPassword = 'ExampleTemp1!'
+  const newPassword = 'ExampleNew2!'
+  const claims = { sub: 'synthetic-user', username: email, iat: Date.now() / 1000, exp: Date.now() / 1000 + 300 }
+  const encode = payload => Buffer.from(JSON.stringify(payload)).toString('base64url')
+  const jwt = extra => `${encode({ alg: 'RS256' })}.${encode({ ...claims, ...extra })}.test-signature`
+  const accessToken = jwt({ token_use: 'access', scope: 'aws.cognito.signin.user.admin' })
+
+  globalThis.fetch.mock.mockImplementation(async (input, options) => {
+    const request = new Request(input, options)
+    assert.equal(new URL(request.url).origin, endpoint)
+    const operation = request.headers.get('x-amz-target')
+    const payload = await request.json()
+    requests.push(payload.ChallengeName ?? operation)
+    assert.equal(payload.ClientId, clientId)
+    if (operation.endsWith('.InitiateAuth')) {
+      assert.equal(payload.AuthFlow, 'USER_SRP_AUTH')
+      assert.equal(payload.AuthParameters.USERNAME, email)
+      assert.match(payload.AuthParameters.SRP_A, /^[0-9a-f]+$/i)
+      assert.equal(JSON.stringify(payload).includes(temporaryPassword), false)
       return Response.json({
-        issuer,
-        authorization_endpoint: `${hosted}/oauth2/authorize`,
-        token_endpoint: `${hosted}/oauth2/token`,
-        revocation_endpoint: `${hosted}/oauth2/revoke`,
+        ChallengeName: 'PASSWORD_VERIFIER',
+        Session: 'srp-session',
+        ChallengeParameters: {
+          USERNAME: email, USER_ID_FOR_SRP: email, SRP_B: '02', SALT: '01', SECRET_BLOCK: 'AQIDBA==',
+        },
       })
     }
-    if (url === `${hosted}/oauth2/token`) {
-      tokenRequests++
-      const form = new URLSearchParams(options.body)
-      assert.equal(form.get('grant_type'), 'authorization_code')
-      assert.equal(form.get('code'), 'one-time-code')
-      assert.equal(form.get('redirect_uri'), appUrl)
-      assert.equal(form.has('client_secret'), false)
-      assert.equal(createHash('sha256').update(form.get('code_verifier')).digest('base64url'), authorization.searchParams.get('code_challenge'))
-      const claims = { sub: 'synthetic-user', nonce: authorization.searchParams.get('nonce'), iss: issuer, aud: clientId }
-      const encode = payload => Buffer.from(JSON.stringify(payload)).toString('base64url')
+    if (payload.ChallengeName === 'PASSWORD_VERIFIER') {
+      assert.equal(payload.Session, 'srp-session')
+      assert.ok(payload.ChallengeResponses.PASSWORD_CLAIM_SIGNATURE)
+      assert.equal(JSON.stringify(payload).includes(temporaryPassword), false)
       return Response.json({
-        access_token: 'test-access-token',
-        token_type: 'Bearer',
-        refresh_token: 'test-refresh-token',
-        id_token: `${encode({ alg: 'RS256' })}.${encode(claims)}.test-signature`,
-        scope: 'openid',
-        expires_in: 5,
+        ChallengeName: 'NEW_PASSWORD_REQUIRED',
+        Session: 'password-change-session',
+        ChallengeParameters: { requiredAttributes: '["userAttributes.given_name","userAttributes.family_name"]' },
       })
     }
-    if (url === `${hosted}/oauth2/revoke`) {
-      assert.equal(new URLSearchParams(options.body).get('token'), 'test-refresh-token')
-      revoked = true
-      return new Response(null, { status: 200 })
-    }
-    assert.fail(`Unexpected request: ${url}`)
+    assert.equal(payload.ChallengeName, 'NEW_PASSWORD_REQUIRED')
+    assert.equal(payload.Session, 'password-change-session')
+    assert.equal(payload.ChallengeResponses.NEW_PASSWORD, newPassword)
+    assert.equal(payload.ChallengeResponses['userAttributes.given_name'], 'Test')
+    assert.equal(payload.ChallengeResponses['userAttributes.family_name'], 'Teacher')
+    return Response.json({
+      AuthenticationResult: {
+        AccessToken: accessToken,
+        IdToken: jwt({ token_use: 'id' }),
+        RefreshToken: 'test-refresh-token',
+      },
+    })
   })
 
   const cognito = await vite.ssrLoadModule('/src/lib/cognito.ts')
-  await cognito.beginCognitoSignIn()
-  authorization = new URL(browser.location.href)
-  assert.equal(authorization.origin + authorization.pathname, `${hosted}/oauth2/authorize`)
-  assert.equal(authorization.searchParams.get('redirect_uri'), appUrl)
-  assert.equal(authorization.searchParams.get('response_type'), 'code')
-  assert.equal(authorization.searchParams.get('scope'), 'openid')
-  assert.equal(authorization.searchParams.get('code_challenge_method'), 'S256')
-
-  const callback = new URL(appUrl)
-  callback.searchParams.set('code', 'one-time-code')
-  callback.searchParams.set('state', authorization.searchParams.get('state'))
-  callback.searchParams.set('keep', 'yes')
-  browser.location.assign(callback.href)
-
-  const sessions = await Promise.all([cognito.loadCognitoSession(), cognito.loadCognitoSession()])
-  assert.deepEqual(sessions.map(session => session.access_token), ['test-access-token', 'test-access-token'])
-  assert.equal(tokenRequests, 1)
-  assert.equal(browser.location.href, `${appUrl}?keep=yes`)
-
+  assert.deepEqual(await cognito.beginCognitoSignIn(email, temporaryPassword), {
+    phase: 'new-password', attributes: ['given_name', 'family_name'],
+  })
+  assert.equal(await cognito.loadCognitoAccessToken(), null)
+  assert.deepEqual(await cognito.completeCognitoPasswordChange(newPassword, { given_name: 'Test', family_name: 'Teacher' }), {
+    phase: 'authenticated',
+  })
+  assert.equal(await cognito.loadCognitoAccessToken(), accessToken)
   await cognito.endCognitoSession()
-  const logout = new URL(browser.location.href)
-  assert.equal(logout.origin + logout.pathname, `${hosted}/logout`)
-  assert.equal(logout.searchParams.get('client_id'), clientId)
-  assert.equal(logout.searchParams.get('logout_uri'), appUrl)
-  assert.equal(revoked, true)
-  assert.equal(await cognito.loadCognitoSession(), null)
-})
-
-test('a callback without matching state is rejected and removed from the URL', async t => {
-  const browser = installBrowser(t, `${appUrl}?code=unexpected&state=unknown`)
-  globalThis.fetch.mock.mockImplementation(async url => assert.fail(`Unexpected request: ${url}`))
-  const cognito = await vite.ssrLoadModule('/src/lib/cognito.ts?invalid-callback')
-
-  await assert.rejects(cognito.loadCognitoSession(), /No matching state/)
-  assert.equal(browser.location.href, appUrl)
+  assert.equal(await cognito.loadCognitoAccessToken(), null)
+  assert.deepEqual(requests, ['AWSCognitoIdentityProviderService.InitiateAuth', 'PASSWORD_VERIFIER', 'NEW_PASSWORD_REQUIRED'])
 })
 
 test('a protected health request uses the explicit Cognito token without touching local sign-in', async t => {

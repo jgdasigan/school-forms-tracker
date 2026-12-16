@@ -44,18 +44,17 @@ The health response should be `{"status":"ok"}`. This checks API Gateway and Lam
 ## 2. Connect your manually created services
 
 - **Amplify:** Add the site's exact HTTPS origin to `frontend_origins` in `terraform.tfvars`, without a trailing slash. This enables API and S3 CORS for that origin.
-- **Cognito:** Use a public app client with authorization code + PKCE and no client secret. In Cognito, open **Applications → App clients → your app client → Login pages → Edit**. Make sure `openid` is allowed and add the Amplify root URL to **Allowed callback URLs** and **Allowed sign-out URLs**, including the trailing slash (for example `https://main.example.amplifyapp.com/`). Keep any existing URLs that other deployments use. The callback URL must not have a hash route such as `/#/overview`.
+- **Cognito:** Use a public app client with no client secret and enable `ALLOW_USER_SRP_AUTH` and `ALLOW_REFRESH_TOKEN_AUTH`. Use a pool that allows email sign-in, and keep self-registration disabled for this staff-only pilot. Create staff in **User management → Users → Create user**. Enter their email and any required attributes (such as first and last names), and choose to email a temporary password. No hosted login domain, callback URL, or sign-out URL is needed.
 
-Set the pool ID and app client ID in the `cognito` object in `terraform.tfvars`. Run `terraform plan '-out=pilot.tfplan'` and apply the reviewed plan if the AWS settings changed.
+Set the pool ID and app client ID in the `cognito` object in `terraform.tfvars`. Leave `authorization_scope` unset for this flow: Cognito issues `aws.cognito.signin.user.admin` on access tokens from direct sign-in. Despite its name, this scope does not grant a SMART or AWS administrator role. If you deployed the hosted-login pilot, apply a fresh Terraform plan to replace the old `openid` requirement.
 
 In the Amplify production environment, set these public build variables, then redeploy the updated frontend:
 
 - `VITE_API_URL`: `terraform output -raw api_base_url`, without `/api`.
-- `VITE_COGNITO_ISSUER`: `https://cognito-idp.<pool-region>.amazonaws.com/<pool-id>`. This is the token issuer, not the hosted sign-in domain.
+- `VITE_COGNITO_USER_POOL_ID`: the Cognito user pool ID. An existing `VITE_COGNITO_ISSUER` setting still works as a fallback.
 - `VITE_COGNITO_CLIENT_ID`: the public Cognito app client ID.
-- `VITE_COGNITO_SCOPE`: omit this for the default `openid`. If Terraform sets a custom `authorization_scope`, set this to that same scope and enable it on the app client.
 
-Do not upload `backend/.env` to Amplify. Open the deployed app, choose **Sign in with Cognito**, and use a Cognito user created for testing. SMART verifies the **access token** against `/api/health/authenticated` and displays **Sign-in verified** when the API accepts it. This does not grant a SMART staff role or open school workflows. To keep the existing local password flow, leave the Cognito variables unset in local development.
+Do not upload `backend/.env` to Amplify. On the SMART page, enter the Cognito user's email and temporary password. SMART prompts for a new password if Cognito requires one, then verifies the **access token** against `/api/health/authenticated`. This does not grant a SMART staff role or open school workflows. To keep the existing local SQL-backed sign-in, leave the Cognito variables unset in local development.
 
 ## 3. Wire up the school workflows
 
@@ -67,6 +66,6 @@ The table starts at **5 RCU / 5 WCU**, with no autoscaling. Check account-wide u
 
 ## Verify or remove the pilot
 
-`terraform test` checks the configuration with a mocked AWS provider and creates no cloud resources. Build the zip first. To check the Lambda handler locally, install `backend/requirements-lambda.txt` in a Python virtual environment, then run `python -m unittest discover -s ../infra/aws/tests -v` from `backend/`. Run `npm test` from `frontend/` to verify the Cognito code flow against mock endpoints.
+`terraform test` checks the configuration with a mocked AWS provider and creates no cloud resources. Build the zip first. To check the Lambda handler locally, install `backend/requirements-lambda.txt` in a Python virtual environment, then run `python -m unittest discover -s ../infra/aws/tests -v` from `backend/`. Run `npm test` from `frontend/` to verify Cognito sign-in and the first-login password change against mock endpoints.
 
 If you're finished with the pilot, run `terraform plan -destroy` and review it before `terraform destroy`. S3 will refuse to delete a nonempty bucket; export anything you need before emptying it. Destroying the stack deletes the DynamoDB table and doesn't touch Amplify or Cognito.

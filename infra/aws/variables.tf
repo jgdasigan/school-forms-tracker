@@ -53,7 +53,7 @@ variable "cognito" {
   type = object({
     user_pool_id        = string
     app_client_id       = string
-    authorization_scope = optional(string, "openid")
+    authorization_scope = optional(string, "aws.cognito.signin.user.admin")
   })
   default = null
 
@@ -61,8 +61,11 @@ variable "cognito" {
     condition = var.cognito == null ? true : (
       can(regex("^[a-z]{2}(-[a-z0-9]+)+-[0-9]+_[A-Za-z0-9]+$", var.cognito.user_pool_id)) &&
       can(regex("^[A-Za-z0-9]+$", var.cognito.app_client_id)) &&
-      (var.cognito.authorization_scope == "openid" || can(regex("^\\S+/[^/\\s]+$", var.cognito.authorization_scope)))
+      (
+        contains(["aws.cognito.signin.user.admin", "openid"], var.cognito.authorization_scope) ||
+        can(regex("^\\S+/[^/\\s]+$", var.cognito.authorization_scope))
+      )
     )
-    error_message = "Provide a Cognito user pool ID and app client ID. The scope defaults to openid; a custom scope must use resource-identifier/scope form."
+    error_message = "Provide a Cognito user pool ID and app client ID. Use a supported standard scope or a custom scope in resource-identifier/scope form."
   }
 }

@@ -17,7 +17,9 @@ const Planner = lazy(() => import('./Planner').then(module => ({ default: module
 const PlannerPreview = lazy(() => import('./Planner').then(module => ({ default: module.PlannerPreview })))
 const Records = lazy(() => import('./Records').then(module => ({ default: module.Records })))
 const CognitoPilot = lazy(() => import('./components/CognitoPilot'))
-const isCognitoPilot = Boolean(import.meta.env.VITE_COGNITO_ISSUER || import.meta.env.VITE_COGNITO_CLIENT_ID)
+const isCognitoPilot = Boolean(
+  import.meta.env.VITE_COGNITO_USER_POOL_ID || import.meta.env.VITE_COGNITO_CLIENT_ID || import.meta.env.VITE_COGNITO_ISSUER,
+)
 
 type PublicView = 'request' | 'request-status'
 type StaffView = 'overview' | 'records' | 'setup' | 'promotion' | 'grades' | 'forms' | 'releases' | 'audit' | 'calendar' | 'tasks'

@@ -52,9 +52,9 @@ run "pilot_with_existing_cognito_and_no_custom_scope" {
   assert {
     condition = (
       aws_apigatewayv2_route.health["/api/health/authenticated"].authorization_type == "JWT" &&
-      toset(aws_apigatewayv2_route.health["/api/health/authenticated"].authorization_scopes) == toset(["openid"])
+      toset(aws_apigatewayv2_route.health["/api/health/authenticated"].authorization_scopes) == toset(["aws.cognito.signin.user.admin"])
     )
-    error_message = "The authenticated health route must require the standard openid scope when no custom scope is set."
+    error_message = "The authenticated health route must require the scope issued by Cognito direct sign-in."
   }
 }
 
