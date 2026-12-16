@@ -173,10 +173,15 @@
   min-width: 0;
 }
 
-.rr-page--setup {
+.rr-page--setup,
+.rr-page--forms {
   display: flex;
   flex: 1;
   flex-direction: column;
+}
+
+.rr-page--forms .rr-section-result > .rr-roster-layout {
+  flex: 1;
 }
 
 .rr-setup-grid {

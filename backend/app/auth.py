@@ -134,6 +134,9 @@ def bootstrap_registrar() -> None:
         return
     if not email or not password:
         raise RuntimeError("Set both RAPID_REGISTRAR_EMAIL and RAPID_REGISTRAR_PASSWORD.")
+    if not 12 <= len(password) <= 128:
+        # Report the setting, not the password that Pydantic would include in the error.
+        raise RuntimeError("RAPID_REGISTRAR_PASSWORD must be 12–128 characters.")
     data = StaffCreate(
         name=os.getenv("RAPID_REGISTRAR_NAME", "Jovelyn Dasigan"),
         role="registrar", email=email, password=password,

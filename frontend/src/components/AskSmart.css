@@ -12,8 +12,8 @@
 .smart-chat-launcher {
   display: inline-flex;
   align-items: center;
-  right: max(10px, env(safe-area-inset-right));
-  bottom: max(5px, env(safe-area-inset-bottom));
+  right: max(20px, env(safe-area-inset-right));
+  bottom: max(17px, env(safe-area-inset-bottom));
   gap: 5px;
   min-height: 32px;
   padding: 5px 10px;

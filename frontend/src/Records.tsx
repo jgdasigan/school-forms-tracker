@@ -531,7 +531,9 @@ function MasterlistFormsDialog({ detail, registrar, onClose, refresh }: {
   const checked = available.filter(form => selected.includes(form))
   const preview = activeForm && previews[activeForm]
 
-  useEffect(() => { content.current?.focus({ preventScroll: true }) }, [previewing])
+  useEffect(() => {
+    if (!sf10Review) content.current?.focus({ preventScroll: true })
+  }, [previewing, sf10Review])
 
   async function preparePreview(form: FormType) {
     const pdf = await loadFormPdf(form, { detail })
@@ -539,19 +541,20 @@ function MasterlistFormsDialog({ detail, registrar, onClose, refresh }: {
   }
 
   function showPreview(form: FormType) {
-    setActiveForm(form)
     if (previews[form]) {
+      setActiveForm(form)
       action.clearNotice()
       return
     }
     void action.run(form, async () => {
+      setActiveForm(form)
       try {
         await preparePreview(form)
       } catch (error) {
         const review = form === 'sf10' ? sf10ReviewTarget(error, detail.id) : undefined
         if (!review) throw error
+        setActiveForm(activeForm && previews[activeForm] ? activeForm : undefined)
         setSf10Review(review)
-        return { kind: 'error', message: 'SF10 needs locked final grades before it can be previewed.' }
       }
     })
   }
@@ -605,8 +608,15 @@ function MasterlistFormsDialog({ detail, registrar, onClose, refresh }: {
       )}
     </FilePreview>
     {sf10Review && <Sf10ReviewDialog enrollmentId={sf10Review.enrollmentId} learnerName={detail.full_name}
-      onClose={() => setSf10Review(undefined)} onRecordChange={() => { setPreviews({}); refresh() }}
-      openPdfPreview={async () => { await preparePreview('sf10'); action.clearNotice() }} />}
+      onClose={() => setSf10Review(undefined)} onRecordChange={() => {
+        setActiveForm(undefined)
+        setPreviews({})
+        refresh()
+      }}
+      openPdfPreview={async () => {
+        await preparePreview('sf10')
+        setActiveForm('sf10')
+      }} />}
   </>
 }
 
@@ -1840,6 +1850,7 @@ function SetupDialog({ tile: entryTile, registrar, onClose, years, year, section
   }
 
   const feedback = busy ? <p className="rr-loading" role="status">Working…</p> : <NoticeBox notice={action.notice} />
+  const showYearSuccessBelowList = tile.id === 'years' && action.notice?.kind === 'success'
 
   if (sf9Preview) return <FilePreviewModal title="SF9 preview" name={sf9Preview.name} mime="application/pdf"
     file={sf9Preview} onClose={() => setSf9Preview(undefined)} />
@@ -1851,7 +1862,7 @@ function SetupDialog({ tile: entryTile, registrar, onClose, years, year, section
       footer={dismiss => <>
         {tile.id === 'history' && <button type="button" className="button secondary rr-history-done"
           onClick={dismiss} disabled={busy}>Done</button>}
-        {!masterlistFlow && (busy || action.notice) && <div className="rr-setup-feedback">{feedback}</div>}
+        {!masterlistFlow && !showYearSuccessBelowList && (busy || action.notice) && <div className="rr-setup-feedback">{feedback}</div>}
         {workbookFollowup ? <div className="rr-setup-actions">
           <button type={hasSelectedWork ? 'submit' : 'button'} form={followupFormId} className="rr-button"
             onClick={hasSelectedWork ? undefined : dismiss} disabled={busy}>
@@ -1917,7 +1928,7 @@ function SetupDialog({ tile: entryTile, registrar, onClose, years, year, section
             </fieldset>
           </form>
         </> : <>
-        {masterlistFlow && feedback}
+        {masterlistFlow && !showYearSuccessBelowList && feedback}
         {screens.length === 2 && <div className="rr-segment" role="group" aria-label={`${tile.title} options`}>
           {screens.map(({ label }, index) => {
             const isAlternate = index === 1
@@ -1929,7 +1940,10 @@ function SetupDialog({ tile: entryTile, registrar, onClose, years, year, section
               }}>{label}</button>
           })}
         </div>}
-        {tile.id === 'years' && <YearSetup formId={formId} years={years} yearStatus={yearStatus} refresh={refresh} action={action} />}
+        {tile.id === 'years' && <>
+          <YearSetup formId={formId} years={years} yearStatus={yearStatus} refresh={refresh} action={action} />
+          {showYearSuccessBelowList && feedback}
+        </>}
         {tile.id === 'accounts' && <StaffCreation formId={formId} year={year} sections={sections} refresh={refresh} action={action} />}
         {tile.id === 'sections' && <>
           {yearControls}
@@ -2014,6 +2028,7 @@ export function Records({ user, view, yearId, onChange }: { user: User; view: Vi
   const showMasterlistUpload = view === 'records'
   const canAccess = view !== 'promotion' || registrar
   const paginate = view === 'records' || view === 'promotion' || view === 'grades'
+  const pageLayout = view === 'setup' || view === 'forms' ? view : paginate && canAccess ? 'roster' : undefined
   const schoolYears = useRemote<Year[]>(canAccess ? '/years' : undefined, revision)
   const years = schoolYears.data ?? []
   const selectedYearId = yearOverride && yearOverride.external === yearId ? yearOverride.id : yearId
@@ -2055,7 +2070,7 @@ export function Records({ user, view, yearId, onChange }: { user: User; view: Vi
     </div>
   }
   return (
-    <div className={`rr-page${view === 'setup' ? ' rr-page--setup' : paginate && canAccess ? ' rr-page--roster' : ''}`}>
+    <div className={pageLayout ? `rr-page rr-page--${pageLayout}` : 'rr-page'}>
       {!canAccess ? <Empty title="Administrator access required" standalone>Only administrators can use this workflow.</Empty> : <>
         {yearStatus}
         {view === 'setup' ? (

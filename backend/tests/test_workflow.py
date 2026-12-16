@@ -1,5 +1,5 @@
 import json
-from datetime import date
+from datetime import date, datetime, timezone
 from io import BytesIO
 
 import pytest
@@ -184,7 +184,8 @@ def test_authenticated_workflow_from_masterlist_to_sf10_release(client, monkeypa
         assert client.patch(request_path, headers=registrar, json={"status": status}).status_code == 200
     assert client.get(f"{request_path}/release-readiness", headers=registrar).status_code == 204
     assert client.patch(request_path, headers=registrar, json={"status": "Released"}).status_code == 422
-    payload = {"status": "Released", "recipient": "Receiving Registrar", "recipient_contact": "records@Example.com"}
+    payload = {"status": "Released", "recipient": "Receiving Registrar", "recipient_contact": "records@Example.com",
+               "description": "Released to the receiving school."}
     assert client.patch(request_path, headers=registrar, json={**payload, "recipient_contact": None}).status_code == 422
     for invalid_contact in ("records@", "123", "alphabetic", "1234567890123456"):
         invalid = client.patch(request_path, headers=registrar, json={**payload, "recipient_contact": invalid_contact})
@@ -193,6 +194,9 @@ def test_authenticated_workflow_from_masterlist_to_sf10_release(client, monkeypa
     assert released["status"] == "Released"
     assert released["releasing_staff"] == "School Registrar" and released["released_at"].endswith("+00:00")
     assert released["recipient"] == payload["recipient"]
+    release_event = client.get(f"{request_path}/history", headers=registrar).json()[-1]
+    assert release_event["description"] == payload["description"]
+    assert client.delete(f"{request_path}/history/{release_event['id']}", headers=registrar).status_code == 409
     assert client.patch(request_path, headers=registrar, json=payload).status_code == 200
     assert client.patch(request_path, headers=registrar, json={**payload, "recipient_contact": "+63 917 123 4567"}).status_code == 409
     assert post(client, "public/requests/status", {}, ticket=receipt["ticket"]) == {
@@ -313,24 +317,34 @@ def test_release_requires_locked_grades_for_the_requested_school_year(client):
     assert client.get("release-audit", headers=registrar).json()[0]["recipient_contact"] == payload["recipient_contact"]
 
 
-def test_recipient_contact_column_upgrade_preserves_older_releases(client):
+def test_column_upgrades_preserve_older_releases_and_events(client):
     with main.engine.begin() as connection:
         connection.exec_driver_sql("ALTER TABLE release_requests DROP COLUMN recipient_contact")
+        connection.exec_driver_sql("ALTER TABLE release_events DROP COLUMN description")
         connection.exec_driver_sql(
             "INSERT INTO release_requests "
             "(ticket, lrn, full_name, level_requested, last_school_year, purpose, receiving_school, source, status, "
             "created_at, released_at, recipient) VALUES "
             "('OLD-12345', '012345678901', 'Demo Learner', 'JHS', '2025-2026', 'Transfer record', "
-            "'Another School', 'Walk-in', 'Released', '2026-03-01 00:00:00', '2026-03-01 00:00:00', 'School Office')"
+            "'Another School', 'Walk-in', 'Released', '2026-02-28 00:00:00', '2026-03-01 00:00:00', 'School Office')"
+        )
+        connection.exec_driver_sql(
+            "INSERT INTO release_events (request_id, status, created_at) "
+            "SELECT id, 'Released', released_at FROM release_requests WHERE ticket = 'OLD-12345'"
         )
     for _ in range(2):
         ensure_columns(main.engine, releases.ReleaseRequest.__table__, ("recipient_contact",))
+        ensure_columns(main.engine, releases.ReleaseEvent.__table__, ("description",))
     assert "recipient_contact" in {column["name"] for column in inspect(main.engine).get_columns("release_requests")}
     registrar = signed_in(client, REGISTRAR)
     audit = client.get("release-audit", headers=registrar).json()
     assert len(audit) == 1
     assert audit[0]["recipient"] == "School Office" and audit[0]["recipient_contact"] is None
     assert audit[0]["pdf_available"] is False
+    legacy = client.get("requests", headers=registrar).json()[0]
+    assert legacy["created_at"] < legacy["last_updated_at"] == legacy["released_at"]
+    legacy_event = client.get(f"requests/{legacy['id']}/history", headers=registrar).json()[0]
+    assert legacy_event["status"] == "Released" and legacy_event["description"] is None
 
 
 def test_invalid_intake_never_echoes_submitted_values(client):
@@ -347,6 +361,118 @@ def test_public_lookup_masks_short_name_parts_and_preserves_initials(client):
     details = post(client, "public/requests/status", {}, ticket=receipt["ticket"])
     assert details["masked_student_name"] == "É••• ••• D••• •••"
     assert "full_name" not in details and "lrn" not in details
+
+
+def test_sf10_queue_sorts_submissions_before_pagination(client):
+    registrar = signed_in(client, REGISTRAR)
+    intake = {
+        "lrn": "012345678901", "last_school_year": "2026-2027", "purpose": "Transfer record",
+        "receiving_school": "Another School", "source": "Walk-in",
+    }
+    submissions = [post(client, "requests", registrar, full_name=name, **intake)
+                   for name in ("Queue later", "Queue first", "Queue second")]
+    assert all(item["last_updated_at"] == item["created_at"] for item in submissions)
+    ids = [item["id"] for item in submissions]
+    later, first, second = ids
+    with Session(main.engine) as db:
+        for request_id, hour in zip(ids, (10, 9, 9), strict=True):
+            db.get(releases.ReleaseRequest, request_id).created_at = datetime(2026, 12, 16, hour, tzinfo=timezone.utc)
+        db.commit()
+
+    def queue_ids(**params):
+        response = client.get("requests", headers=registrar, params=params)
+        assert response.status_code == 200, response.text
+        return [item["id"] for item in response.json()]
+
+    filters = {"q": "Queue", "status": "Pending", "order": "oldest", "limit": 2}
+    assert queue_ids(**filters) == [first, second]
+    assert queue_ids(**filters, offset=2) == [later]
+    assert queue_ids() == [later, second, first]
+
+    updated = client.patch(f"requests/{first}", headers=registrar, json={"status": "Processing"})
+    assert updated.status_code == 200, updated.text
+    event_time = client.get(f"requests/{first}/history", headers=registrar).json()[-1]["created_at"]
+    assert updated.json()["last_updated_at"] == event_time
+    same_status = client.patch(f"requests/{first}", headers=registrar, json={"status": "Processing"})
+    assert same_status.status_code == 200 and same_status.json()["last_updated_at"] == event_time
+
+    sorted_queue = client.get("requests?order=oldest", headers=registrar).json()
+    assert [item["id"] for item in sorted_queue] == [first, second, later]
+    assert sorted_queue[0]["last_updated_at"] == event_time
+
+
+def test_registrar_can_manage_sf10_timeline_descriptions_and_entries(client):
+    registrar = signed_in(client, REGISTRAR)
+    post(client, "staff", registrar, email=ADVISER, password=PASSWORD, name="Test Adviser", role="adviser")
+    adviser = signed_in(client, ADVISER)
+    intake = {
+        "lrn": "012345678901", "full_name": "Timeline Learner", "last_school_year": "2026-2027",
+        "purpose": "Transfer record", "receiving_school": "Another School", "source": "Walk-in",
+    }
+    request = post(client, "requests", registrar, **intake)
+    other = post(client, "requests", registrar, **intake)
+    path = f"requests/{request['id']}"
+    assert set(request["allowed_statuses"]) == {"Processing", "On Hold"}
+    for status, description in (
+        ("On Hold", "  Waiting for records.  "), ("Processing", "  Verified the request.\nReady for review.  "),
+        ("Ready for Release", "Ready for pickup."),
+    ):
+        response = client.patch(path, headers=registrar, json={"status": status, "description": description})
+        assert response.status_code == 200, response.text
+
+    pending, hold, processing, ready = client.get(f"{path}/history", headers=registrar).json()
+    assert pending["description"] is None
+    assert processing["description"] == "Verified the request.\nReady for review."
+    processing_path = f"{path}/history/{processing['id']}"
+    assert client.patch(processing_path, json={"description": "Not authorized"}).status_code == 401
+    assert client.delete(processing_path, headers=adviser).status_code == 403
+    other_path = f"requests/{other['id']}/history/{processing['id']}"
+    assert client.patch(other_path, headers=registrar, json={"description": "Wrong request"}).status_code == 404
+    assert client.delete(other_path, headers=registrar).status_code == 404
+    assert client.patch(processing_path, headers=registrar, json={"description": "x" * 1001}).status_code == 422
+    edited = client.patch(processing_path, headers=registrar, json={"description": "Note corrected."})
+    assert edited.status_code == 200 and edited.json() == {**processing, "description": "Note corrected."}
+    cleared = client.patch(processing_path, headers=registrar, json={"description": "  "})
+    assert cleared.status_code == 200 and cleared.json()["description"] is None
+
+    assert client.delete(f"{path}/history/{pending['id']}", headers=registrar).status_code == 409
+    removed = client.delete(f"{path}/history/{hold['id']}", headers=registrar)
+    assert removed.status_code == 200 and removed.json()["status"] == "Ready for Release"
+    reverted = client.delete(f"{path}/history/{ready['id']}", headers=registrar)
+    assert reverted.status_code == 200 and reverted.json()["status"] == "Processing"
+    assert [event["id"] for event in client.get(f"{path}/history", headers=registrar).json()] == [pending["id"], processing["id"]]
+
+
+def test_sf10_rejection_is_a_terminal_alternative_to_ready_for_release(client):
+    registrar = signed_in(client, REGISTRAR)
+    receipt = post(
+        client, "public/requests", {}, lrn="012345678901", full_name="Demo Learner",
+        last_school_year="2026-2027", purpose="Transfer record", receiving_school="Another School",
+    )
+    request, = client.get("requests", headers=registrar).json()
+    path = f"requests/{request['id']}"
+    rejection = {"status": "Rejected", "description": "Request details could not be verified."}
+
+    assert client.patch(path, headers=registrar, json=rejection).status_code == 409
+    processing = client.patch(path, headers=registrar, json={"status": "Processing"})
+    assert processing.status_code == 200
+    assert set(processing.json()["allowed_statuses"]) == {"Ready for Release", "On Hold", "Rejected"}
+    rejected = client.patch(path, headers=registrar, json=rejection)
+    assert rejected.status_code == 200 and rejected.json()["allowed_statuses"] == []
+    assert client.patch(path, headers=registrar, json={"status": "Released"}).status_code == 409
+    assert client.patch(path, headers=registrar, json={"status": "Processing"}).status_code == 409
+
+    history = client.get(f"{path}/history", headers=registrar).json()
+    assert [event["status"] for event in history] == ["Pending", "Processing", "Rejected"]
+    assert history[-1]["description"] == rejection["description"]
+    queue = client.get("requests", headers=registrar, params={"status": "Rejected"})
+    assert queue.status_code == 200 and [row["id"] for row in queue.json()] == [request["id"]]
+    details = post(client, "public/requests/status", {}, ticket=receipt["ticket"])
+    assert details["status"] == "Rejected" and not details["pdf_available"] and details["released_at"] is None
+    assert "description" not in details
+
+    reverted = client.delete(f"{path}/history/{history[-1]['id']}", headers=registrar)
+    assert reverted.status_code == 200 and reverted.json()["status"] == "Processing"
 
 
 def test_short_sf10_references_retry_collisions_and_accept_legacy_references(client, monkeypatch):

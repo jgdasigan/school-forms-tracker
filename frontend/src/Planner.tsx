@@ -649,9 +649,11 @@ export function Planner({ view = 'calendar' }: { view?: 'calendar' | 'tasks' }) 
                 <span role="status">{calendar.loading && !calendar.data ? 'Loading week…' : 'Weekly schedule'}</span>
               </div>
               <div className="planner-controls">
-                <button type="button" className="planner-icon" aria-label="Previous week" onClick={() => changeDay(day => addDays(day, -7))}><ChevronLeft size={18} /></button>
-                <DatePicker triggerRef={datePicker} className="calendar-date-picker" aria-label="Jump to date" value={selectedDay} onChange={changeDay} required />
-                <button type="button" className="planner-icon" aria-label="Next week" onClick={() => changeDay(day => addDays(day, 7))}><ChevronRight size={18} /></button>
+                <div className="calendar-date-nav" role="group" aria-label="Week navigation">
+                  <button type="button" className="planner-icon" aria-label="Previous week" onClick={() => changeDay(day => addDays(day, -7))}><ChevronLeft size={18} /></button>
+                  <DatePicker triggerRef={datePicker} className="calendar-date-picker" aria-label="Jump to date" value={selectedDay} onChange={changeDay} required />
+                  <button type="button" className="planner-icon" aria-label="Next week" onClick={() => changeDay(day => addDays(day, 7))}><ChevronRight size={18} /></button>
+                </div>
                 <button type="button" className="planner-button calendar-today" onClick={() => changeDay(today)}>Today</button>
                 <details ref={agenda} className="calendar-agenda" onKeyDown={event => {
                   if (event.key !== 'Escape' || !event.currentTarget.open) return
@@ -759,6 +761,7 @@ export function PlannerPreview() {
   const { calendar, displayedDay, week, direction, selectDay } = useCalendarWeek(today, revision)
   const overview = usePlannerData<Overview>('/planner/overview', revision)
   const tasks = overview.data?.tasks ?? []
+  const loadingTasks = overview.loading && !overview.data
   const openTaskIds = new Set(tasks.map(task => task.id))
   const occurrences = calendar.latest?.data ?? []
   const dayEntries = occurrences.filter(entry => entry.day === displayedDay)
@@ -798,11 +801,11 @@ export function PlannerPreview() {
           onClick={() => moveWeek('next')}><ChevronRight size={16} aria-hidden="true" /></button>
       </div>
       <div className="planner-preview-sections">
-        <div className="planner-preview-tasks">
-          <h3>Open tasks</h3>
-          {overview.error ? <LoadError error={overview.error} retry={overview.retry} /> : overview.loading && !overview.data ? (
+        {(overview.error || loadingTasks || tasks.length > 0) && <div className="planner-preview-tasks">
+          {tasks.length > 0 && <h3>Open tasks</h3>}
+          {overview.error ? <LoadError error={overview.error} retry={overview.retry} /> : loadingTasks ? (
             <p className="planner-preview-empty" role="status">Loading tasks…</p>
-          ) : tasks.length ? (
+          ) : (
             <ul className="planner-agenda">
               {tasks.map(task => {
                 const overdue = Boolean(task.due_date && task.due_date < today)
@@ -820,12 +823,12 @@ export function PlannerPreview() {
                 )
               })}
             </ul>
-          ) : <p className="planner-preview-empty">No open tasks.</p>}
-        </div>
+          )}
+        </div>}
         <div className="planner-preview-day">
           <h3 className="sr-only" aria-live="polite">{displayedDay === today ? 'Today · ' : ''}{detailDateFormat.format(asDate(displayedDay))}</h3>
           {calendar.error && <LoadError error={calendar.error} retry={calendar.retry} />}
-          {(calendar.loading && !calendar.latest) || (overview.loading && !overview.data) ? (
+          {(calendar.loading && !calendar.latest) || loadingTasks ? (
             <p className="planner-preview-empty planner-preview-no-schedule" role="status">Loading schedule…</p>
           ) : agendaEntries.length ? (
             <ul className="planner-agenda">{agendaEntries.map(occurrence => <PlannerAgendaEntry key={occurrenceKey(occurrence)} occurrence={occurrence} onOpen={openEntry} />)}</ul>

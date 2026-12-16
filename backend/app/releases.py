@@ -5,10 +5,10 @@ from typing import Annotated, Literal
 
 from email_validator import EmailNotValidError, validate_email
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
-from pydantic import BaseModel, ConfigDict, StringConstraints, field_serializer, field_validator
+from pydantic import BaseModel, ConfigDict, StringConstraints, computed_field, field_serializer, field_validator
 from sqlalchemy import DateTime, ForeignKey, LargeBinary, String, func, select, update
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Mapped, Session, mapped_column
+from sqlalchemy.orm import Mapped, Session, column_property, mapped_column, undefer
 
 from . import academic, forms
 from .auth import User, require_registrar
@@ -16,17 +16,30 @@ from .db import Base, get_db
 from .release_mail import send_status_email, smtp_settings
 
 router = APIRouter(tags=["SF10 releases"])
-Status = Literal["Pending", "Processing", "Ready for Release", "Released", "On Hold"]
+Status = Literal["Pending", "Processing", "Ready for Release", "Released", "On Hold", "Rejected"]
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
 REFERENCE_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 LEGACY_REFERENCE_PREFIX = "RPD"
-transitions: dict[str, set[str]] = {
+transitions: dict[Status, set[Status]] = {
     "Pending": {"Processing", "On Hold"},
-    "Processing": {"Ready for Release", "On Hold"},
+    "Processing": {"Ready for Release", "On Hold", "Rejected"},
     "Ready for Release": {"Released", "On Hold"},
     "On Hold": {"Processing"},
     "Released": set(),
+    "Rejected": set(),
 }
+
+
+class ReleaseEvent(Base):
+    __tablename__ = "release_events"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    request_id: Mapped[int] = mapped_column(ForeignKey("release_requests.id"), index=True)
+    staff_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    staff_name: Mapped[str | None] = mapped_column(String(120))
+    status: Mapped[str] = mapped_column(String(24))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    description: Mapped[str | None] = mapped_column(String(1000))
 
 
 class ReleaseRequest(Base):
@@ -48,17 +61,17 @@ class ReleaseRequest(Base):
     releasing_staff: Mapped[str | None] = mapped_column(String(120))
     recipient: Mapped[str | None] = mapped_column(String(160))
     recipient_contact: Mapped[str | None] = mapped_column(String(254))
-
-
-class ReleaseEvent(Base):
-    __tablename__ = "release_events"
-
-    id: Mapped[int] = mapped_column(primary_key=True)
-    request_id: Mapped[int] = mapped_column(ForeignKey("release_requests.id"), index=True)
-    staff_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
-    staff_name: Mapped[str | None] = mapped_column(String(120))
-    status: Mapped[str] = mapped_column(String(24))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    last_updated_at: Mapped[datetime] = column_property(
+        func.coalesce(
+            select(func.max(ReleaseEvent.created_at))
+            .where(ReleaseEvent.request_id == id)
+            .correlate_except(ReleaseEvent)
+            .scalar_subquery(),
+            released_at,
+            created_at,
+        ),
+        deferred=True,
+    )
 
 
 class ReleaseEmailSubscription(Base):
@@ -103,7 +116,11 @@ class StaffIntake(Intake):
     source: Literal["Walk-in", "Letter"]
 
 
-class StatusUpdate(BaseModel):
+class HistoryDescription(BaseModel):
+    description: Annotated[str, StringConstraints(strip_whitespace=True, max_length=1000)] | None = None
+
+
+class StatusUpdate(HistoryDescription):
     status: Status
     recipient: Text | None = None
     recipient_contact: Annotated[str, StringConstraints(strip_whitespace=True, max_length=254)] | None = None
@@ -153,8 +170,9 @@ def utc_timestamp(value: datetime | None) -> str | None:
 class RequestProgress(Receipt):
     created_at: datetime
     released_at: datetime | None
+    last_updated_at: datetime
 
-    @field_serializer("created_at", "released_at")
+    @field_serializer("created_at", "released_at", "last_updated_at")
     def serialize_time(self, value: datetime | None):
         return utc_timestamp(value)
 
@@ -162,12 +180,7 @@ class RequestProgress(Receipt):
 class PublicRequestDetails(RequestProgress):
     lrn_last_four: str
     masked_student_name: str
-    last_updated_at: datetime
     pdf_available: bool
-
-    @field_serializer("last_updated_at")
-    def serialize_last_update(self, value: datetime):
-        return utc_timestamp(value)
 
 
 class RequestView(Intake, RequestProgress):
@@ -178,13 +191,20 @@ class RequestView(Intake, RequestProgress):
     releasing_staff: str | None
     recipient: str | None
 
+    @computed_field
+    @property
+    def allowed_statuses(self) -> list[Status]:
+        return sorted(transitions[self.status])
+
 
 class EventView(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
+    id: int
     status: Status
     created_at: datetime
     staff_name: str | None
+    description: str | None
 
     @field_serializer("created_at")
     def serialize_time(self, value: datetime):
@@ -272,14 +292,11 @@ def mask_student_name(full_name: str) -> str:
 
 @router.post("/public/requests/status", response_model=PublicRequestDetails)
 def public_request_status(data: StatusLookup, db: Annotated[Session, Depends(get_db)]):
-    latest_event_time = select(func.max(ReleaseEvent.created_at)).where(
-        ReleaseEvent.request_id == ReleaseRequest.id,
-    ).scalar_subquery()
     has_pdf = select(ReleasedDocument.request_id).where(ReleasedDocument.request_id == ReleaseRequest.id).exists()
     details = db.execute(select(
         ReleaseRequest.ticket, ReleaseRequest.status, ReleaseRequest.created_at, ReleaseRequest.released_at,
         func.substr(ReleaseRequest.lrn, 9, 4).label("lrn_last_four"), ReleaseRequest.full_name,
-        latest_event_time.label("latest_event_at"), has_pdf.label("pdf_available"),
+        ReleaseRequest.last_updated_at, has_pdf.label("pdf_available"),
     ).where(ReleaseRequest.ticket == data.ticket.upper())).one_or_none()
     if details is None:
         raise HTTPException(404, "No request matches that reference number. Check it and try again.")
@@ -290,7 +307,7 @@ def public_request_status(data: StatusLookup, db: Annotated[Session, Depends(get
         released_at=details.released_at,
         lrn_last_four=details.lrn_last_four,
         masked_student_name=mask_student_name(details.full_name),
-        last_updated_at=details.latest_event_at or details.released_at or details.created_at,
+        last_updated_at=details.last_updated_at,
         pdf_available=details.status == "Released" and details.pdf_available,
     )
 
@@ -331,8 +348,9 @@ def queue(
     offset: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=100)] = 25,
     q: Annotated[str, Query(max_length=160)] = "",
+    order: Literal["oldest", "newest"] = "newest",
 ):
-    query = select(ReleaseRequest)
+    query = select(ReleaseRequest).options(undefer(ReleaseRequest.last_updated_at))
     if status:
         query = query.where(ReleaseRequest.status == status)
     if q.strip():
@@ -342,9 +360,11 @@ def queue(
             | ReleaseRequest.lrn.contains(term, autoescape=True)
             | ReleaseRequest.ticket.icontains(term, autoescape=True)
         )
-    return db.scalars(
-        query.order_by(ReleaseRequest.created_at.desc(), ReleaseRequest.id.desc()).offset(offset).limit(limit)
-    ).all()
+    if order == "oldest":
+        query = query.order_by(ReleaseRequest.created_at.asc(), ReleaseRequest.id.asc())
+    else:
+        query = query.order_by(ReleaseRequest.created_at.desc(), ReleaseRequest.id.desc())
+    return db.scalars(query.offset(offset).limit(limit)).all()
 
 
 @router.get("/release-audit", response_model=list[ReleaseAuditView])
@@ -394,6 +414,59 @@ def request_history(
     return db.scalars(
         select(ReleaseEvent).where(ReleaseEvent.request_id == request_id).order_by(ReleaseEvent.id)
     ).all()
+
+
+@router.patch("/requests/{request_id}/history/{event_id}", response_model=EventView)
+def edit_history_description(
+    request_id: int,
+    event_id: int,
+    data: HistoryDescription,
+    db: Annotated[Session, Depends(get_db)],
+    _user: Annotated[User, Depends(require_registrar)],
+):
+    event = db.scalar(
+        update(ReleaseEvent)
+        .where(ReleaseEvent.id == event_id, ReleaseEvent.request_id == request_id)
+        .values(description=data.description or None)
+        .returning(ReleaseEvent)
+    )
+    if event is None:
+        raise HTTPException(404, "Timeline entry not found.")
+    result = EventView.model_validate(event)
+    db.commit()
+    return result
+
+
+@router.delete("/requests/{request_id}/history/{event_id}", response_model=RequestView)
+def delete_history_entry(
+    request_id: int,
+    event_id: int,
+    db: Annotated[Session, Depends(get_db)],
+    _user: Annotated[User, Depends(require_registrar)],
+):
+    # Lock the request before reading its history so deletion and status advancement cannot race.
+    entry = db.scalar(
+        update(ReleaseRequest).where(ReleaseRequest.id == request_id)
+        .values(status=ReleaseRequest.status).returning(ReleaseRequest)
+    )
+    if entry is None:
+        raise HTTPException(404, "Request not found.")
+    event = db.get(ReleaseEvent, event_id)
+    if event is None or event.request_id != request_id:
+        raise HTTPException(404, "Timeline entry not found.")
+    if event.status in {"Pending", "Released"}:
+        raise HTTPException(409, "The original submission and official release cannot be deleted.")
+
+    latest = db.scalar(select(ReleaseEvent.id).where(ReleaseEvent.request_id == request_id)
+                       .order_by(ReleaseEvent.id.desc()).limit(1))
+    if latest == event_id and entry.status != "Released":
+        entry.status = db.scalar(
+            select(ReleaseEvent.status).where(ReleaseEvent.request_id == request_id, ReleaseEvent.id < event_id)
+            .order_by(ReleaseEvent.id.desc()).limit(1)
+        ) or "Pending"
+    db.delete(event)
+    db.commit()
+    return entry
 
 
 @router.get("/requests/{request_id}/pdf", response_class=forms.PdfResponse, response_model=None)
@@ -540,7 +613,10 @@ def change_status(
         raise HTTPException(409, "This request was updated by another staff member. Refresh the queue.")
     if document is not None:
         db.add(document)
-    db.add(ReleaseEvent(request_id=request_id, staff_id=user.id, staff_name=user.name, status=data.status, created_at=now))
+    db.add(ReleaseEvent(
+        request_id=request_id, staff_id=user.id, staff_name=user.name, status=data.status,
+        created_at=now, description=data.description or None,
+    ))
     settings = smtp_settings()
     subscription = db.get(ReleaseEmailSubscription, request_id) if settings else None
     address = subscription.email if subscription else None

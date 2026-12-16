@@ -8,8 +8,10 @@ import { sf10ReviewTarget } from './sf10Review'
 
 const Sf10ReviewDialog = lazy(() => import('./Records').then(module => ({ default: module.Sf10ReviewDialog })))
 
-const releaseStages = ['Pending', 'Processing', 'Ready for Release', 'Released'] as const
-const requestStatuses = [...releaseStages, 'On Hold'] as const
+const reviewStages = ['Pending', 'Processing'] as const
+const releaseStages = [...reviewStages, 'Ready for Release', 'Released'] as const
+const rejectedStages = [...reviewStages, 'Rejected'] as const
+const requestStatuses = [...releaseStages, 'On Hold', 'Rejected'] as const
 type Status = typeof requestStatuses[number]
 type Receipt = { ticket: string; status: Status }
 type RequestProgress = Receipt & { created_at: string; released_at: string | null }
@@ -19,9 +21,13 @@ type RequestStatusResult = RequestProgress & {
 export type RequestItem = RequestProgress & {
   id: number; lrn: string; full_name: string; level_requested: string; last_school_year: string
   purpose: string; receiving_school: string; source: string
-  releasing_staff: string | null; recipient: string | null
+  releasing_staff: string | null; recipient: string | null; last_updated_at?: string | null
+  allowed_statuses?: Status[]
 }
-type EventItem = { status: Status; created_at: string; staff_name: string | null }
+type EventItem = { id: number; status: Status; created_at: string; staff_name: string | null; description: string | null }
+type HistoryAction =
+  | { mode: 'move'; initialStatus: Status }
+  | { mode: 'edit' | 'delete'; entry: EventItem }
 type ReleaseEntry = {
   id: number; ticket: string; released_at: string; releasing_staff: string | null
   recipient: string | null; recipient_contact: string | null; pdf_available: boolean
@@ -38,11 +44,22 @@ export function StatusPill({ status }: { status: Status }) {
   return <span className={`status-pill status-${status.toLowerCase().replaceAll(' ', '-')}`}>{status}</span>
 }
 
+const requestDateTimeFormat = new Intl.DateTimeFormat('en-PH', {
+  dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Manila',
+})
+
 function localDate(value: string) {
   const timestamp = /(?:Z|[+-]\d\d:\d\d)$/.test(value) ? value : `${value}Z`
-  return new Intl.DateTimeFormat('en-PH', {
-    dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Manila',
-  }).format(new Date(timestamp))
+  return requestDateTimeFormat.format(new Date(timestamp))
+}
+
+function RequestRowMetadata({ item }: { item: RequestItem }) {
+  const lastUpdated = item.last_updated_at ?? item.released_at ?? (item.status === 'Pending' ? item.created_at : null)
+  return <span className="queue-row-metadata">
+    <span><span className="sr-only">Request type: </span>{item.source} Request</span>
+    <span>Submitted <time dateTime={item.created_at}>{localDate(item.created_at)}</time></span>
+    <span>Last updated {lastUpdated ? <time dateTime={lastUpdated}>{localDate(lastUpdated)}</time> : '—'}</span>
+  </span>
 }
 
 export function ReleaseAudit() {
@@ -205,18 +222,20 @@ function referenceCharacters(value: string) {
 }
 
 function RequestTimeline({ status, history = [] }: { status: Status; history?: EventItem[] }) {
-  const current = releaseStages.findIndex(stage => stage === status)
+  const rejected = status === 'Rejected'
+  const stages = rejected ? rejectedStages : releaseStages
+  const current = stages.findIndex(stage => stage === status)
   const stageDates = new Map(history.map(event => [event.status, event.created_at]))
 
   return (
-    <ol className="request-timeline" aria-label="SF10 request progress">
-      {releaseStages.map((stage, index) => {
+    <ol className="request-timeline" aria-label="SF10 request progress" data-rejected={rejected || undefined}>
+      {stages.map((stage, index) => {
         const date = stageDates.get(stage)
         return (
           <li key={stage} aria-current={index === current ? 'step' : undefined}
             data-complete={index < current || undefined} data-received-on-hold={(status === 'On Hold' && index === 0) || undefined}>
             <span className="request-timeline-marker" aria-hidden="true" />
-            <span>{stage}</span>
+            {stage === 'Rejected' ? <StatusPill status={stage} /> : <span>{stage}</span>}
             {date && <time dateTime={date}>{localDate(date)}</time>}
           </li>
         )
@@ -225,19 +244,33 @@ function RequestTimeline({ status, history = [] }: { status: Status; history?: E
   )
 }
 
-function RequestHistoryTimeline({ history, status, source }: { history: EventItem[]; status: Status; source: string }) {
+function RequestHistoryTimeline({ history, status, source, onAction }: {
+  history: EventItem[]; status: Status; source: string; onAction: (action: HistoryAction) => void
+}) {
   return <ol className="ticket-history" aria-label="SF10 request history">
     {history.slice().reverse().map((entry, index) => {
       const current = index === 0 && entry.status === status
-      return <li key={`${entry.created_at}-${history.length - index}`} aria-current={current ? 'step' : undefined}>
-        <span className="ticket-history-marker" aria-hidden="true">{current && <Check size={13} />}</span>
+      const MarkerIcon = entry.status === 'Rejected' ? X : Check
+      return <li key={entry.id ?? `${entry.created_at}-${index}`} aria-current={current ? 'step' : undefined}>
+        <span className="ticket-history-marker" aria-hidden="true">
+          {current && <MarkerIcon size={12} />}
+        </span>
         <div className="ticket-history-entry">
           <div className="ticket-history-heading">
             <strong>{entry.status}</strong>
+            {entry.id != null && <span className="ticket-history-actions">
+              <button type="button" className="button text" aria-haspopup="dialog" aria-label={`Edit ${entry.status} description`}
+                onClick={() => onAction({ mode: 'edit', entry })}>Edit</button>
+              {entry.status !== 'Pending' && entry.status !== 'Released' && (
+                <button type="button" className="button text ticket-history-delete" aria-haspopup="dialog"
+                  aria-label={`Delete ${entry.status} entry`} onClick={() => onAction({ mode: 'delete', entry })}>Delete</button>
+              )}
+            </span>}
             <time dateTime={entry.created_at}>{localDate(entry.created_at)}</time>
           </div>
           <p>{entry.staff_name ? `Updated by ${entry.staff_name}`
             : entry.status === 'Pending' && source === 'Online' ? 'Submitted online' : 'Staff member not recorded'}</p>
+          {entry.description && <p className="ticket-history-description">{entry.description}</p>}
         </div>
       </li>
     })}
@@ -532,10 +565,60 @@ function RequestIntakeDialog({ onClose, onCreated }: {
   )
 }
 
-function updateRequestStatus(id: number, status: Status, delivery?: { recipient: string; recipient_contact: string }) {
+function updateRequestStatus(id: number, status: Status, details?: {
+  description?: string; recipient?: string; recipient_contact?: string
+}) {
   return api<RequestItem>(`/requests/${id}`, {
-    method: 'PATCH', body: JSON.stringify({ status, ...delivery }),
+    method: 'PATCH', body: JSON.stringify({ status, ...details }),
   })
+}
+
+function HistoryActionDialog({ action, allowedStatuses, onSave, onClose }: {
+  action: HistoryAction; allowedStatuses: Status[]
+  onSave: (status: Status, description: string) => Promise<boolean>; onClose: () => void
+}) {
+  const [status, setStatus] = useState(action.mode === 'move' ? action.initialStatus : action.entry.status)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const formId = useId()
+  const deleting = action.mode === 'delete'
+  const options = action.mode === 'move' ? allowedStatuses : [status]
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (busy) return
+    const description = String(new FormData(event.currentTarget).get('description') ?? '')
+    setBusy(true)
+    setError('')
+    try {
+      if (await onSave(status, description)) onClose()
+    } catch (issue) {
+      setError((issue as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return <Modal title={deleting ? 'Delete timeline entry?' : action.mode === 'edit' ? 'Edit timeline entry' : 'Change request status'}
+    onClose={onClose} busy={busy} footer={dismiss => <>
+      <button type="button" className="button secondary" onClick={dismiss} disabled={busy}>Cancel</button>
+      <button type="submit" className="button primary" form={formId} disabled={busy}>
+        {busy ? (deleting ? 'Deleting…' : 'Saving…') : deleting ? 'Delete' : 'Save'}
+      </button>
+    </>}>
+    <form id={formId} className="ticket-history-form" onSubmit={submit}>
+      {deleting ? <p>Remove the <strong>{status}</strong> entry from the timeline? If it’s the current status, the request returns to the previous status.</p> : <>
+        <Dropdown label="Status" value={status} disabled={busy || action.mode === 'edit'}
+          options={options.map(value => ({ value, label: value }))} onChange={value => setStatus(value as Status)} />
+        <label>Description (optional)
+          <textarea name="description" rows={6} maxLength={1000} disabled={busy}
+            defaultValue={action.mode === 'edit' ? action.entry.description ?? '' : ''}
+            placeholder="Add context about this status change…" />
+        </label>
+      </>}
+      {error && <p className="notice error" role="alert">{error}</p>}
+    </form>
+  </Modal>
 }
 
 function DownloadCodeField({ code }: { code: string }) {
@@ -558,8 +641,8 @@ function DownloadCodeField({ code }: { code: string }) {
   </div>
 }
 
-function ReleaseRequestDialog({ item, onClose, onReleased }: {
-  item: RequestItem
+function ReleaseRequestDialog({ item, description, onClose, onReleased }: {
+  item: RequestItem; description?: string
   onClose: () => void
   onReleased: (item: RequestItem) => void
 }) {
@@ -615,7 +698,9 @@ function ReleaseRequestDialog({ item, onClose, onReleased }: {
       return
     }
 
-    void save(async () => onReleased(await updateRequestStatus(item.id, 'Released', { recipient, recipient_contact: recipientContact })))
+    void save(async () => onReleased(await updateRequestStatus(item.id, 'Released', {
+      recipient, recipient_contact: recipientContact, description,
+    })))
   }
 
   function publish() {
@@ -669,17 +754,19 @@ function ReleaseRequestDialog({ item, onClose, onReleased }: {
   </Modal>
 }
 
-function Ticket({ item, onClose, onUpdate, sidebar = false }: {
+function Ticket({ item, onClose, onUpdate, sidebar = false, updateStatusHref }: {
   item: RequestItem
   onClose: () => void
   onUpdate: (item: RequestItem) => void
   sidebar?: boolean
+  updateStatusHref?: string
 }) {
   const [error, setError] = useState('')
   const [history, setHistory] = useState<EventItem[]>()
   const [historyError, setHistoryError] = useState('')
   const [historyAttempt, setHistoryAttempt] = useState(0)
-  const [releaseDialogOpen, setReleaseDialogOpen] = useState(false)
+  const [historyAction, setHistoryAction] = useState<HistoryAction>()
+  const [releaseDialog, setReleaseDialog] = useState<{ description?: string }>()
   const [busy, setBusy] = useState(false)
   const [sf10Review, setSf10Review] = useState<{ enrollmentId?: number; requiredSchoolYear?: string }>()
   const [preview, setPreview] = useState<{ blob: Blob }>()
@@ -687,6 +774,7 @@ function Ticket({ item, onClose, onUpdate, sidebar = false }: {
   const statusActionTrigger = useRef<HTMLButtonElement>(null)
   const closeTrigger = useRef<HTMLButtonElement>(null)
   const next = nextStatus[item.status]
+  const allowedStatuses = item.allowed_statuses ?? (next ? [next] : [])
   const released = item.status === 'Released'
 
   useEffect(() => {
@@ -727,24 +815,42 @@ function Ticket({ item, onClose, onUpdate, sidebar = false }: {
     })
   }
 
+  async function prepareRelease(description?: string) {
+    try {
+      await api<void>(`/requests/${item.id}/release-readiness`)
+      setReleaseDialog({ description })
+      return true
+    } catch (issue) {
+      const review = sf10ReviewTarget(issue)
+      if (!review) throw issue
+      setSf10Review({ ...review, requiredSchoolYear: item.last_school_year })
+      return false
+    }
+  }
+
+  async function saveHistoryAction(action: HistoryAction, status: Status, description: string) {
+    if (action.mode === 'move') {
+      if (status === 'Released') return prepareRelease(description)
+      onUpdate(await updateRequestStatus(item.id, status, { description }))
+    } else {
+      const path = `/requests/${item.id}/history/${action.entry.id}`
+      if (action.mode === 'edit') {
+        await api<EventItem>(path, { method: 'PATCH', body: JSON.stringify({ description }) })
+      } else {
+        onUpdate(await api<RequestItem>(path, { method: 'DELETE' }))
+      }
+      setHistoryAttempt(value => value + 1)
+    }
+    return true
+  }
+
   function handleStatusAction() {
     if (busy) return
     if (released) {
       setError('')
-      setReleaseDialogOpen(true)
-    } else if (next === 'Released') {
-      void run(async () => {
-        try {
-          await api<void>(`/requests/${item.id}/release-readiness`)
-          setReleaseDialogOpen(true)
-        } catch (issue) {
-          const review = sf10ReviewTarget(issue)
-          if (!review) throw issue
-          setSf10Review({ ...review, requiredSchoolYear: item.last_school_year })
-        }
-      })
+      setReleaseDialog({})
     } else if (next) {
-      void run(async () => onUpdate(await updateRequestStatus(item.id, next)))
+      setHistoryAction({ mode: 'move', initialStatus: next })
     }
   }
 
@@ -763,20 +869,28 @@ function Ticket({ item, onClose, onUpdate, sidebar = false }: {
     aria-haspopup="dialog" disabled={busy} onClick={previewTicket}>
     <Eye size={16} aria-hidden="true" /> Preview SF10 PDF
   </button>
-  const statusAction = (next || released) && <button ref={statusActionTrigger} type="button" className="ticket-link" disabled={busy}
-    aria-haspopup={released || next === 'Released' ? 'dialog' : undefined} onClick={handleStatusAction}>
-    <span>{released ? 'View download details' : `Move to ${next}`}</span> <ArrowRight size={15} aria-hidden="true" />
-  </button>
+  const statusAction = next && updateStatusHref
+    ? <a className="ticket-link" href={updateStatusHref}>
+      <span>Update status</span> <ArrowRight size={15} aria-hidden="true" />
+    </a>
+    : (next || released) && <button ref={statusActionTrigger} type="button" className="ticket-link" disabled={busy}
+      aria-haspopup="dialog" onClick={handleStatusAction}>
+      <span>{released ? 'View download details' : `Move to ${next}`}</span> <ArrowRight size={15} aria-hidden="true" />
+    </button>
   const historyNotice = historyError && <p className="notice error" role="alert">
     {historyError}{' '}<button className="button text" type="button" onClick={() => setHistoryAttempt(value => value + 1)}>Retry</button>
   </p>
   const feedback = <>
     {error && <p className="notice error" role="alert">{error}</p>}
+    {historyAction && <HistoryActionDialog action={historyAction}
+      allowedStatuses={requestStatuses.filter(status => allowedStatuses.includes(status))}
+      onSave={(status, description) => saveHistoryAction(historyAction, status, description)}
+      onClose={() => setHistoryAction(undefined)} />}
     {sf10Review && <Suspense fallback={<p className="muted" role="status">Opening grade review…</p>}>
       <Sf10ReviewDialog enrollmentId={sf10Review.enrollmentId} learnerName={item.full_name}
         requiredSchoolYear={sf10Review.requiredSchoolYear} openPdfPreview={openPdfPreview} onClose={() => {
           setSf10Review(undefined)
-          if (sf10Review.requiredSchoolYear) statusActionTrigger.current?.focus({ preventScroll: true })
+          if (sf10Review.requiredSchoolYear && !historyAction) statusActionTrigger.current?.focus({ preventScroll: true })
         }} />
     </Suspense>}
     {preview && <FilePreviewModal title="SF10 preview" name={`SF10-${item.ticket}.pdf`}
@@ -784,8 +898,8 @@ function Ticket({ item, onClose, onUpdate, sidebar = false }: {
         setPreview(undefined)
         previewTrigger.current?.focus({ preventScroll: true })
       }} />}
-    {releaseDialogOpen && <ReleaseRequestDialog item={item} onClose={() => {
-      setReleaseDialogOpen(false)
+    {releaseDialog && <ReleaseRequestDialog item={item} description={releaseDialog.description} onClose={() => {
+      setReleaseDialog(undefined)
       statusActionTrigger.current?.focus({ preventScroll: true })
     }} onReleased={onUpdate} />}
   </>
@@ -794,9 +908,9 @@ function Ticket({ item, onClose, onUpdate, sidebar = false }: {
   const heading = <h2 className="ticket-dialog-title">Request Timeline <span className="status-pill ticket-reference">{item.ticket}</span></h2>
   if (!sidebar) return <Modal title={title} className="ticket-dialog" wide onClose={onClose}
     headerContent={heading} footer={previewButton}>
-    <RequestTimeline status={item.status} history={history} />
     <section className="ticket-student">
       <div className="ticket-student-heading">{student}{statusAction}</div>
+      <RequestTimeline status={item.status} history={history} />
       {details}
     </section>
     {historyNotice}
@@ -819,11 +933,17 @@ function Ticket({ item, onClose, onUpdate, sidebar = false }: {
         <section aria-label="Request details">
           {student}
           {details}
-          {statusAction && <div className="ticket-sidebar-action">{statusAction}</div>}
+          {statusAction && <div className="ticket-sidebar-action">
+            {allowedStatuses.includes('Rejected') && <button type="button" className="ticket-link ticket-reject-link"
+              aria-haspopup="dialog" disabled={busy} onClick={() => setHistoryAction({ mode: 'move', initialStatus: 'Rejected' })}>
+              <span>Reject request</span>
+            </button>}
+            {statusAction}
+          </div>}
         </section>
         <section className="ticket-history-section" aria-label="Request timeline">
           {historyNotice}
-          {history?.length ? <RequestHistoryTimeline history={history} status={item.status} source={item.source} />
+          {history?.length ? <RequestHistoryTimeline history={history} status={item.status} source={item.source} onAction={setHistoryAction} />
             : !historyError && <p className="muted" role="status">{history ? 'No status updates recorded.' : 'Loading request history…'}</p>}
         </section>
         {feedback}
@@ -833,22 +953,27 @@ function Ticket({ item, onClose, onUpdate, sidebar = false }: {
   )
 }
 
-export function Requests({ dashboard = false }: { dashboard?: boolean }) {
+export function Requests({ dashboard = false, initialQuery = '' }: { dashboard?: boolean; initialQuery?: string }) {
+  const navigation = new URLSearchParams(initialQuery)
+  const initialPage = Number(navigation.get('page'))
+  const linkedRequest = useRef(navigation.get('request'))
   const [result, setResult] = useState<{ path: string; rows: RequestItem[] }>()
   const [filter, setFilter] = useState<Status | ''>('')
   const [search, setSearch] = useState('')
-  const [page, setPage] = useState(0)
+  const [page, setPage] = useState(Number.isSafeInteger(initialPage) && initialPage > 0 ? initialPage - 1 : 0)
   const [selected, setSelected] = useState<RequestItem | null>(null)
   const [adding, setAdding] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [revision, setRevision] = useState(0)
-  const queueTrigger = useRef<HTMLButtonElement>(null)
+  const selectedRow = useRef<HTMLButtonElement>(null)
   const searchInput = useRef<HTMLInputElement>(null)
+  const selectedId = selected?.id
   const pauseQueue = dashboard && selected !== null
+  const sidebarOpen = !dashboard && selected !== null
   const pageSize = 20
   const query = search.trim()
-  const params = new URLSearchParams({ offset: String(page * pageSize), limit: String(pageSize + 1), q: query })
+  const params = new URLSearchParams({ offset: String(page * pageSize), limit: String(pageSize + 1), q: query, order: 'oldest' })
   if (filter) params.set('status', filter)
   const path = `/requests?${params}`
   const rows = result?.path === path ? result.rows : []
@@ -861,7 +986,12 @@ export function Requests({ dashboard = false }: { dashboard?: boolean }) {
     const timer = window.setTimeout(async () => {
       try {
         const items = await api<RequestItem[]>(path, { signal: controller.signal })
-        if (!controller.signal.aborted) setResult({ path, rows: items })
+        if (controller.signal.aborted) return
+        setResult({ path, rows: items })
+        if (linkedRequest.current) {
+          setSelected(items.slice(0, pageSize).find(item => String(item.id) === linkedRequest.current) ?? null)
+          linkedRequest.current = null
+        }
       } catch (issue) {
         if (!controller.signal.aborted) setError((issue as Error).message)
       } finally {
@@ -874,16 +1004,25 @@ export function Requests({ dashboard = false }: { dashboard?: boolean }) {
     }
   }, [pauseQueue, path, query, revision])
 
+  useEffect(() => {
+    if (!dashboard && selectedId !== undefined) selectedRow.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }, [dashboard, selectedId])
+
   function updateSelected(item: RequestItem) {
     setSelected(current => current?.id === item.id ? item : current)
     setResult(current => current && { ...current, rows: current.rows.map(row => row.id === item.id ? item : row) })
     setRevision(value => value + 1)
   }
 
-  function closeSidebar() {
+  function clearSelection() {
+    linkedRequest.current = null
     setSelected(null)
-    if (queueTrigger.current?.isConnected) queueTrigger.current.focus({ preventScroll: true })
-    else searchInput.current?.focus({ preventScroll: true })
+  }
+
+  function closeSidebar() {
+    const focusTarget = selectedRow.current ?? searchInput.current
+    clearSelection()
+    focusTarget?.focus({ preventScroll: true })
   }
 
   const filtered = Boolean(query || filter)
@@ -893,18 +1032,17 @@ export function Requests({ dashboard = false }: { dashboard?: boolean }) {
         <h2>Recent SF10 requests</h2>
         <a className="button text" href="#/releases">View queue <ArrowUpRight size={15} aria-hidden="true" /></a>
       </div> : <div className="panel-heading">
-        <div><h2>Release queue</h2><p>Review and fulfill online, walk-in, and letter requests.</p></div>
-        <button className="button primary" type="button" aria-haspopup="dialog" onClick={event => {
-          queueTrigger.current = event.currentTarget
-          setAdding(true)
-        }}><Plus size={17} /> Log request</button>
+        <div><h2>Release queue</h2><p>Review and fulfill , walk-in, and letter requests.</p></div>
+        <button className="button primary" type="button" aria-haspopup="dialog" onClick={() => setAdding(true)}>
+          <Plus size={17} /> Log request
+        </button>
       </div>}
       {!dashboard && <div className="queue-controls">
         <label className="search-field"><Search size={16} aria-hidden="true" />
-          <input ref={searchInput} type="search" value={search} onChange={(event) => { setSelected(null); setSearch(event.target.value); setPage(0) }}
-            maxLength={160} placeholder="Name, LRN or ticket" aria-label="Find a release request" />
+          <input ref={searchInput} type="search" value={search} onChange={(event) => { clearSelection(); setSearch(event.target.value); setPage(0) }}
+            maxLength={160} placeholder="Name, LRN, or reference number" aria-label="Find a release request" />
         </label>
-        <Dropdown aria-label="Filter by status" value={filter} onChange={value => { setSelected(null); setPage(0); setFilter(value as Status | '') }}
+        <Dropdown aria-label="Filter by status" value={filter} onChange={value => { clearSelection(); setPage(0); setFilter(value as Status | '') }}
           options={[{ value: '', label: 'All statuses' }, ...requestStatuses.map(status => ({ value: status, label: status }))]} />
       </div>}
       {(loading && !rows.length) ? <div className="empty-state" role="status"><p>Loading requests…</p></div> : error ? (
@@ -918,30 +1056,46 @@ export function Requests({ dashboard = false }: { dashboard?: boolean }) {
       ) : (
         <div className="queue-list">{rows.slice(0, pageSize).map((item) => (
           <button type="button" className={`queue-row${dashboard ? ' dashboard-request-row' : ''}`} key={item.id}
-            aria-haspopup={dashboard ? 'dialog' : undefined} aria-expanded={dashboard ? undefined : selected?.id === item.id}
-            onClick={event => {
-              if (!dashboard) queueTrigger.current = event.currentTarget
-              setSelected(item)
-            }}>
+            ref={!dashboard && selectedId === item.id ? selectedRow : undefined}
+            data-selected={selectedId === item.id || undefined}
+            aria-haspopup={dashboard ? 'dialog' : undefined} aria-expanded={dashboard ? undefined : selectedId === item.id}
+            onClick={() => setSelected(item)}>
             <span className="tile-icon lavender"><FileText size={17} aria-hidden="true" /></span>
-            <span className="queue-title"><strong>{item.full_name}</strong><small>{item.ticket}{!dashboard && ` · ${item.source}`}</small></span>
-            <StatusPill status={item.status} />{dashboard && <ArrowRight size={16} aria-hidden="true" />}
+            {dashboard ? <>
+              <strong className="queue-title">{item.full_name}</strong>
+              <span className="queue-reference">
+                <span className="sr-only">Reference number: </span>{item.ticket}
+              </span>
+            </> : <>
+              <span className="queue-title">
+                <strong>{item.full_name}</strong>
+                <small>{item.ticket}</small>
+              </span>
+              {!sidebarOpen && <RequestRowMetadata item={item} />}
+            </>}
+            <StatusPill status={item.status} />
           </button>
         ))}</div>
       )}
       {(page > 0 || rows.length > pageSize) && <div className="pagination">
-        <button className="button secondary" disabled={page === 0 || loading} onClick={() => { setSelected(null); setPage(value => value - 1) }}>Previous</button>
+        <button className="button secondary" disabled={page === 0 || loading} onClick={() => { clearSelection(); setPage(value => value - 1) }}>Previous</button>
         <span>Page {page + 1}</span>
-        <button className="button secondary" disabled={rows.length <= pageSize || loading} onClick={() => { setSelected(null); setPage(value => value + 1) }}>Next</button>
+        <button className="button secondary" disabled={rows.length <= pageSize || loading} onClick={() => { clearSelection(); setPage(value => value + 1) }}>Next</button>
       </div>}
       {adding && <RequestIntakeDialog onClose={() => setAdding(false)}
-        onCreated={(item) => { setAdding(false); setSelected(item) }} />}
-      {dashboard && selected && <Ticket key={selected.id} item={selected} onClose={() => setSelected(null)} onUpdate={updateSelected} />}
+        onCreated={item => {
+          setAdding(false)
+          linkedRequest.current = null
+          setSelected(item)
+          setRevision(value => value + 1)
+        }} />}
+      {dashboard && selected && <Ticket key={selected.id} item={selected} onClose={clearSelection} onUpdate={updateSelected}
+        updateStatusHref={`#/releases?request=${selected.id}&page=${page + 1}`} />}
     </section>
   )
 
   if (dashboard) return queue
-  return <div className="release-workspace" data-ticket-open={selected !== null}>
+  return <div className="release-workspace" data-ticket-open={sidebarOpen}>
     {queue}
     {selected && <Ticket key={selected.id} item={selected} sidebar onClose={closeSidebar} onUpdate={updateSelected} />}
   </div>

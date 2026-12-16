@@ -63,11 +63,11 @@ function isStaffView(view: View): view is StaffView {
   return view !== 'request' && view !== 'request-status'
 }
 
-function currentView(): View {
+function currentRoute(): { view: View; query: string } {
   const direct = window.location.pathname.slice(1)
-  const name = window.location.hash.replace(/^#\/?/, '') ||
-    (direct === 'request' || direct === 'request-status' ? direct : 'overview')
-  return Object.hasOwn(titles, name) ? name as View : 'overview'
+  const [route, query = ''] = window.location.hash.replace(/^#\/?/, '').split('?', 2)
+  const name = route || (direct === 'request' || direct === 'request-status' ? direct : 'overview')
+  return { view: Object.hasOwn(titles, name) ? name as View : 'overview', query }
 }
 
 function accessibleStaffView(view: StaffView, user: User): StaffView {
@@ -234,7 +234,7 @@ function QuickTile({ icon, tone, title, value, description, href }: { icon: Reac
   </a>
 }
 
-function StaffDesk({ user, view, onLogout }: { user: User; view: StaffView; onLogout: () => void }) {
+function StaffDesk({ user, view, query, onLogout }: { user: User; view: StaffView; query: string; onLogout: () => void }) {
   const [years, setYears] = useState<Year[]>([])
   const [error, setError] = useState('')
   const [menu, setMenu] = useState(false)
@@ -313,7 +313,7 @@ function StaffDesk({ user, view, onLogout }: { user: User; view: StaffView; onLo
           <Suspense fallback={<div className="empty-state" role="status"><p>Loading workspace…</p></div>}>
             {view === 'overview' && <Overview user={user} year={activeYear} />}
             {isRecordView(view) && <Records user={user} view={view} yearId={activeYear?.id} onChange={() => setRevision((value) => value + 1)} />}
-            {view === 'releases' && <Requests />}
+            {view === 'releases' && <Requests key={query} initialQuery={query} />}
             {view === 'audit' && <ReleaseAudit />}
             {(view === 'calendar' || view === 'tasks') && <Planner view={view} />}
           </Suspense>
@@ -325,7 +325,7 @@ function StaffDesk({ user, view, onLogout }: { user: User; view: StaffView; onLo
 }
 
 export default function App() {
-  const [view, setView] = useState(currentView)
+  const [{ view, query }, setRoute] = useState(currentRoute)
   const [user, setUser] = useState<User | null>(null)
   const [loading, setLoading] = useState(hasSession)
   const [error, setError] = useState('')
@@ -340,12 +340,12 @@ export default function App() {
     let navigationId = 0
 
     function syncView() {
-      const nextView = currentView()
+      const nextRoute = currentRoute()
       const id = ++navigationId
       activeTransition?.skipTransition()
 
-      if (!isStaffNavigation(nextView)) {
-        setView(nextView)
+      if (!isStaffNavigation(nextRoute.view)) {
+        setRoute(nextRoute)
         return
       }
 
@@ -355,7 +355,7 @@ export default function App() {
         const main = document.getElementById('main')
         const focused = document.activeElement
         const moveFocus = focused === document.body || main?.contains(focused) || !focused?.getClientRects().length
-        flushSync(() => setView(nextView))
+        flushSync(() => setRoute(nextRoute))
         window.scrollTo({ top: 0, behavior: 'instant' })
         if (moveFocus) main?.focus({ preventScroll: true })
       }
@@ -396,5 +396,5 @@ export default function App() {
   if (!isStaffView(view)) return <Entry view={view} onLogin={setUser} initialError="" />
   if (loading) return <div className="app-loading" role="status"><Brand /><p>Opening your workspace…</p></div>
   if (!user) return <Entry view="login" onLogin={setUser} initialError={error} />
-  return <StaffDesk user={user} view={accessibleStaffView(view, user)} onLogout={() => { setSession(null); setUser(null); setError(''); window.location.hash = '#/overview' }} />
+  return <StaffDesk user={user} view={accessibleStaffView(view, user)} query={query} onLogout={() => { setSession(null); setUser(null); setError(''); window.location.hash = '#/overview' }} />
 }

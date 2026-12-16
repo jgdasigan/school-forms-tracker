@@ -14,6 +14,20 @@ Prerequisites: Python 3.12 and Node.js 22.
 
 From the project directory:
 
+**Windows PowerShell**
+
+```powershell
+cd backend
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe create_local_credentials.py
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --env-file .env --no-access-log --reload --reload-dir app
+```
+
+Skip the `cd backend` step if your prompt is already in `backend`, and skip venv creation if you already have a compatible venv there.
+
+**macOS / Linux**
+
 ```bash
 python3 -m venv .venv
 .venv/bin/pip install -r backend/requirements.txt
@@ -30,7 +44,11 @@ npm ci
 npm run dev
 ```
 
-Open [http://127.0.0.1:5173](http://127.0.0.1:5173). Use `RAPID_REGISTRAR_EMAIL` and `RAPID_REGISTRAR_PASSWORD` from the gitignored `backend/.env` to sign in. The generator creates a random password and leaves an existing `.env` untouched. The Vite dev server proxies API calls to port 8000, and the API stores data in `backend/rapid.db` by default. These variables create a missing account on startup; editing them does not reset or expire an existing login. Use separate backend secrets for production and remove the bootstrap password from the service environment after initial setup.
+Open [http://127.0.0.1:5174](http://127.0.0.1:5174). On first startup, SMART creates the registrar account using `RAPID_REGISTRAR_EMAIL` and `RAPID_REGISTRAR_PASSWORD` from the gitignored `backend/.env`. If the account already exists, use its existing password; changing `.env` does not reset it. The generator creates a random password and leaves an existing `.env` untouched unless you request a repair. By default, Vite proxies API calls to port 8000, and the API stores data in `backend/rapid.db`. Use separate backend secrets for production and remove the bootstrap password from the service environment after initial setup.
+
+If port 8000 is occupied, add `--port 8001` to the Uvicorn command and set `SMART_DEV_API_URL` to `http://127.0.0.1:8001` before running Vite. In PowerShell, run `$env:SMART_DEV_API_URL = 'http://127.0.0.1:8001'` in the frontend terminal before `npm run dev`.
+
+If startup rejects the registrar password, rerun the credential generator with `--repair-password` after `create_local_credentials.py`. This replaces a missing password or one outside the 12–128 character limit in `backend/.env`, leaving the other settings intact. Stop and restart Uvicorn. Once it reports `Application startup complete`, [the API health endpoint](http://127.0.0.1:8000/api/health) should return `{"status":"ok"}`.
 
 ## School workflows
 
@@ -71,6 +89,18 @@ Set `SMART_SMTP_HOST` and `SMART_SMTP_FROM` in the backend environment, plus `SM
 SMART sends an email after a registrar saves a status change. The message includes the reference and status, but no learner details. Delivery failures are logged without addresses and do not roll back status changes. If SMTP is not configured, public intake and reference-only lookup still work.
 
 ## Checks
+
+From the project directory on Windows PowerShell:
+
+```powershell
+cd backend
+.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.\.venv\Scripts\python.exe -m pytest -q
+cd ..\frontend
+npm run build
+```
+
+From the project directory on macOS / Linux:
 
 ```bash
 .venv/bin/pip install -r backend/requirements-dev.txt

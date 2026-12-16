@@ -26,6 +26,7 @@
   flex-direction: column;
   min-block-size: 0;
 }
+.calendar-date-nav { display: flex; align-items: center; gap: .125rem; }
 .calendar-workspace .calendar-date-picker { width: auto; }
 .calendar-workspace .calendar-date-picker .picker-control,
 .calendar-workspace .calendar-date-picker .picker-icon-button,
@@ -33,7 +34,9 @@
   border-color: transparent;
   background: transparent;
 }
-.calendar-workspace .calendar-date-picker .picker-control { min-height: 2.2rem; box-shadow: none; }
+.calendar-workspace .calendar-date-picker .picker-control {
+  min-height: 2.2rem; gap: .125rem; padding-inline: .15rem; box-shadow: none;
+}
 .calendar-workspace .calendar-date-picker .picker-icon-button:hover,
 .planner-shell .calendar-workspace .calendar-today:hover { background: var(--planner-soft); }
 .calendar-agenda { position: relative; }
