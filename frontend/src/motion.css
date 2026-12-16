@@ -96,11 +96,11 @@
     animation: rapid-check-in var(--motion-quick) var(--motion-ease) backwards;
   }
 
-  .intake-lrn-indicator[data-match="matched"] {
+  .learner-match-indicator[data-match="matched"] {
     animation: rapid-receipt-check-enter 320ms var(--motion-ease) backwards;
   }
 
-  .intake-lrn-indicator[data-match="unmatched"] {
+  .learner-match-indicator[data-match="unmatched"] {
     animation: rapid-lrn-shake 300ms ease-out;
   }
 

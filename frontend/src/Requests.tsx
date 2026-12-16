@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useId, useRef, useState, type FormEvent } fr
 import { ArrowRight, ArrowUpRight, Check, ClipboardList, Copy, Download, Eye, FileText, Plus, Search, X } from 'lucide-react'
 import { api, apiBlob, ApiError, download } from './api'
 import { FilePreview, FilePreviewModal } from './components/FilePreviewModal'
+import { LearnerMatchIndicator } from './components/LearnerMatchIndicator'
 import { Modal } from './components/Modal'
 import { Dropdown } from './components/Pickers'
 import { sf10ReviewTarget } from './sf10Review'
@@ -560,7 +561,7 @@ export function IntakeForm({ staff = false, onCreated, onSubmittingChange, formI
     <form id={formId} className="intake-form" onSubmit={submit}>
       <div className="full-field">
         <label>Learner Reference Number (LRN)
-          <span className="intake-lrn-input">
+          <span className="learner-match-input">
             <input ref={lrnInput} name="lrn" value={lrn} inputMode="numeric" pattern="[0-9]{12}" maxLength={12} placeholder="12 digits"
               readOnly={busy} required aria-invalid={Boolean(lrnFeedback)} aria-describedby={lrnFeedback ? lrnErrorId : undefined}
               onChange={event => {
@@ -568,9 +569,7 @@ export function IntakeForm({ staff = false, onCreated, onSubmittingChange, formI
                 setLrnMatch(undefined)
                 setLrnError('')
               }} />
-            {lrnIndicator && <span className="intake-lrn-indicator" data-match={lrnIndicator} aria-hidden="true">
-              {lrnIndicator === 'matched' ? <Check size={16} /> : <X size={16} />}
-            </span>}
+            <LearnerMatchIndicator matched={lrnIndicator ? lrnIndicator === 'matched' : undefined} />
           </span>
         </label>
         <span className="sr-only" role="status">{lrnIndicator === 'matched' ? 'Learner record found.' : ''}</span>

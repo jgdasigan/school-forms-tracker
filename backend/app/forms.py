@@ -612,6 +612,17 @@ def template_status(db: Database, _user: Staff):
     return status
 
 
+@router.get("/templates/{form_type}/preview", response_class=PdfResponse, response_model=None)
+def preview_template(form_type: FormType, db: Database, user: Staff):
+    if form_type == "sf10":
+        require_registrar(user)
+    template = get_template(db, form_type)
+    return PdfResponse(
+        template.pdf,
+        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+    )
+
+
 @router.post("/templates/{form_type}", response_model=TemplateStatus)
 def upload_template(
     form_type: FormType,

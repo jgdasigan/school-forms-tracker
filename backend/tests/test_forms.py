@@ -198,6 +198,29 @@ def upload(client, form_type, staff, mapping, pdf=None):
     )
 
 
+def test_template_preview_uses_the_configured_blank_pdf_and_respects_form_access(api):
+    client, engine = api
+    registrar = {"X-Test-Staff": "1"}
+    adviser = {"X-Test-Staff": "2"}
+    sf9 = "/api/forms/templates/sf9/preview"
+    sf10 = "/api/forms/templates/sf10/preview"
+
+    assert client.get(sf9).status_code == 401
+    assert client.get(sf10, headers=adviser).status_code == 403
+    assert client.get(sf10, headers=registrar).content == forms.built_in_template("sf10").pdf
+    blank = client.get(sf9, headers=adviser)
+    assert blank.status_code == 200 and blank.content == forms.built_in_template("sf9").pdf
+    assert blank.headers["content-type"] == "application/pdf"
+    assert blank.headers["cache-control"] == "no-store"
+
+    mapping = forms.TemplateMapping(fields=[forms.OverlayField(path="full_name", page=1, x=20, y=20)])
+    assert upload(client, "sf9", 1, mapping).status_code == 200
+    with Session(engine) as db:
+        uploaded = db.get(forms.FormTemplate, "sf9").pdf
+    assert uploaded != blank.content
+    assert client.get(sf9, headers=adviser).content == uploaded
+
+
 def test_upload_byte_budget_applies_without_content_length(api, monkeypatch):
     client, _ = api
     monkeypatch.setattr(forms, "MAX_UPLOAD_REQUEST_BYTES", 512)

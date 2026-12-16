@@ -1,4 +1,5 @@
 import re
+import unicodedata
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -693,6 +694,50 @@ def section_students(id: int, user: Staff, db: Db):
 
 class LearnerLookup(BaseModel):
     query: Name
+
+
+class SectionLearnerMatch(BaseModel):
+    id: int
+    lrn: str
+    full_name: str
+
+
+class SectionLookupResult(BaseModel):
+    learner: SectionLearnerMatch | None = None
+    ambiguous: bool = False
+
+
+def _learner_name_words(name: str) -> list[str]:
+    decomposed = unicodedata.normalize("NFKD", name.casefold())
+    return re.findall(r"[^\W_]+", "".join(char for char in decomposed if not unicodedata.combining(char)))
+
+
+@router.post("/sections/{id}/students/lookup")
+def lookup_section_learner(id: int, data: LearnerLookup, user: Staff, db: Db) -> SectionLookupResult:
+    _section_for_user(db, user, id)
+    query = select(Enrollment.id, Student.lrn, Student.full_name).join(Student, Enrollment.lrn == Student.lrn)
+    query = query.where(Enrollment.section_id == id)
+    if re.fullmatch(r"[0-9]+", data.query):
+        row = db.execute(query.where(Student.lrn == data.query)).mappings().one_or_none()
+        return SectionLookupResult(learner=SectionLearnerMatch.model_validate(row) if row is not None else None)
+
+    words = _learner_name_words(data.query)
+    if not words:
+        return SectionLookupResult()
+    exact = []
+    partial = []
+    for row in db.execute(query).mappings():
+        name_words = _learner_name_words(row["full_name"])
+        if words == name_words:
+            exact.append(row)
+        elif all(any(part.startswith(word) for part in name_words) for word in words):
+            partial.append(row)
+
+    # Prefer the exact full name, but never choose between equally good matches.
+    matches = exact or partial
+    if len(matches) > 1:
+        return SectionLookupResult(ambiguous=True)
+    return SectionLookupResult(learner=SectionLearnerMatch.model_validate(matches[0]) if matches else None)
 
 
 @router.post("/students/lookup")

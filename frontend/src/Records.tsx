@@ -1,11 +1,12 @@
-import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { lazy, Suspense, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import {
   ArrowDownToLine, ArrowRight, ArrowUpRight, BookOpen, CalendarDays, CheckCircle2, ChevronLeft, ChevronRight,
-  CircleAlert, ClipboardList, Eye, FileSpreadsheet, Files, GraduationCap, ListChecks,
-  LockKeyhole, Pencil, Plus, Search, Settings2, Upload, UserRoundPlus, UsersRound, X,
+  CircleAlert, ClipboardList, Eye, FileSpreadsheet, GraduationCap, ListChecks,
+  LockKeyhole, Maximize2, Pencil, Plus, Search, Settings2, Upload, UserRoundPlus, UsersRound, X,
 } from 'lucide-react'
 import { ApiError, api, apiBlob, download, staffRoleLabels, type User } from './api'
 import { FilePreview, FilePreviewModal } from './components/FilePreviewModal'
+import { LearnerMatchIndicator } from './components/LearnerMatchIndicator'
 import { Modal } from './components/Modal'
 import { Dropdown } from './components/Pickers'
 import { sf10ReviewTarget } from './sf10Review'
@@ -121,20 +122,20 @@ function jsonBody(method: 'POST' | 'PUT', payload: unknown): RequestInit {
   return { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }
 }
 
-function useRemote<T>(path: string | undefined, revision: number) {
+function useRemote<T>(path: string | undefined, revision: number, fetchResource = api<T>) {
   const [state, setState] = useState<{ path?: string; data?: T; error?: string; busy: boolean }>({ busy: false })
   useEffect(() => {
     if (!path) return
     const controller = new AbortController()
     setState((previous) => ({ path, data: previous.path === path ? previous.data : undefined, busy: true }))
-    api<T>(path, { signal: controller.signal }).then(
+    fetchResource(path, { signal: controller.signal }).then(
       (data) => { if (!controller.signal.aborted) setState({ path, data, busy: false }) },
       (error: unknown) => {
         if (!controller.signal.aborted) setState((previous) => ({ ...previous, error: errorText(error), busy: false }))
       },
     )
     return () => controller.abort()
-  }, [path, revision])
+  }, [path, revision, fetchResource])
   return path && path === state.path ? state : { data: undefined, error: undefined, busy: Boolean(path) }
 }
 
@@ -465,7 +466,8 @@ function GradeWorkspace({ section, filters, refresh, children }: {
   )
 }
 
-type FormSource = { section: Section; detail?: never } | { detail: StudentDetail; section?: never }
+type FormLearner = Pick<Student, 'id' | 'lrn' | 'full_name'>
+type FormSource = { section: Section; detail?: never } | { detail: FormLearner; section?: never }
 type FormPdf = { blob: Blob; form: FormType; name: string }
 
 async function loadFormPdf(form: FormType, { section, detail }: FormSource): Promise<FormPdf> {
@@ -475,46 +477,279 @@ async function loadFormPdf(form: FormType, { section, detail }: FormSource): Pro
   return { blob, form, name }
 }
 
-function FormDownloads({ registrar, onRecordChange, ...source }: { registrar: boolean; onRecordChange?: () => void } & FormSource) {
+const formOptions = {
+  sf9: { title: 'Learner’s Progress Report Card', description: 'Grades, attendance, and progress for the selected school year.', summary: 'SF9 · Report card' },
+  sf10: { title: 'Learner’s Permanent Academic Record', description: 'A cumulative academic record across junior high school.', summary: 'SF10 · Permanent record' },
+} as const
+
+const FormPdfPreview = lazy(() => import('./LessonPdfPreview'))
+const formThumbnailSize = { width: 224, height: 184 }
+
+function FormsStep({ number, title, locked, children }: {
+  number: number; title: string; locked?: boolean; children: ReactNode
+}) {
+  const headingId = useId()
+  return <section className="rr-forms-step" aria-labelledby={headingId} data-step={number} data-locked={locked}>
+    <header className="rr-forms-step-heading">
+      <span className="rr-forms-step-number" aria-hidden="true">{String(number).padStart(2, '0')}</span>
+      <h2 id={headingId}>{title}</h2>
+    </header>
+    <div className="rr-forms-step-body">{children}</div>
+  </section>
+}
+
+type FormLearnerResult = { learner: FormLearner | null; ambiguous: boolean }
+type FormLookup = { key: string } & ({ result: FormLearnerResult; failed?: never } | { result?: never; failed: true })
+type ProcessingMode = 'batch' | 'individual'
+
+function FormsGenerationSummary({ form, year, selectedClass, learners, canGenerate, busy, onGenerate }: {
+  form?: FormType; year?: Year; selectedClass?: string; learners?: string; canGenerate: boolean; busy: boolean; onGenerate: () => void
+}) {
+  const [expanded, setExpanded] = useState(false)
+  const [attempt, setAttempt] = useState(0)
+  const headingId = useId()
+  const template = useRemote<Blob>(form ? `/forms/templates/${form}/preview` : undefined, attempt, apiBlob)
+  const formCode = form?.toUpperCase()
+  const nextStep = !selectedClass ? 'Select a class to continue' : !form ? 'Choose a form to continue'
+    : !learners ? 'Select a learner to continue' : 'Ready to generate'
+
+  return <aside className="panel rr-forms-summary" aria-labelledby={headingId}>
+    <header>
+      <h2 id={headingId}>Generation summary</h2>
+      <button className="icon-button rr-forms-icon-button rr-summary-expand" type="button" aria-label="Maximize form preview"
+        title="Maximize form preview" aria-haspopup="dialog" disabled={!template.data} onClick={() => setExpanded(true)}>
+        <Maximize2 size={15} aria-hidden="true" />
+      </button>
+    </header>
+    <div className="rr-summary-thumbnail">
+      {template.data ? <div role="img" aria-label={`First page of the blank ${formCode} form`}>
+        <Suspense fallback={<p className="rr-help" role="status">Loading preview…</p>}>
+          <FormPdfPreview file={template.data} thumbnail={formThumbnailSize} />
+        </Suspense>
+      </div> : form ? <RemoteStatus busy={template.busy} error={template.error ? 'Couldn’t load the form preview.' : undefined}
+        onRetry={() => setAttempt(value => value + 1)} />
+        : <p className="rr-help">Choose a form to see its preview.</p>}
+    </div>
+    <dl className="rr-summary-details">
+      <div><dt>Form</dt><dd>{form ? formOptions[form].summary : 'None selected'}</dd></div>
+      <div><dt>School year</dt><dd>{year?.name ?? 'None selected'}</dd></div>
+      <div><dt>Class</dt><dd>{selectedClass ?? 'None selected'}</dd></div>
+      <div><dt>Learners</dt><dd>{learners ?? 'None selected'}</dd></div>
+    </dl>
+    <footer>
+      <p className={`rr-help${selectedClass && form ? ' rr-summary-status' : ''}`}>{nextStep}</p>
+      <button className="rr-button" type="button" aria-haspopup="dialog" disabled={!canGenerate || busy} aria-busy={busy}
+        onClick={onGenerate}>{busy ? 'Generating PDF…' : `Generate ${formCode ?? 'form'}`}
+        {!busy && <ArrowRight size={15} aria-hidden="true" />}
+      </button>
+      <p className="rr-summary-note">{template.data ? 'Preview shows the blank form.' : 'Review your selection before generating.'}</p>
+    </footer>
+    {expanded && template.data && <Modal title={`${formCode} template preview`}
+      description="Blank form used to generate your document." className="attachment-preview-modal" onClose={() => setExpanded(false)}>
+      <div className="attachment-preview">
+        <Suspense fallback={<p role="status">Loading preview…</p>}><FormPdfPreview file={template.data} /></Suspense>
+      </div>
+    </Modal>}
+  </aside>
+}
+
+function FormsWorkflow({ year, sections, yearPicker, yearStatus, sectionStatus, registrar, refresh }: {
+  year?: Year; sections: Section[]; yearPicker: (showIcon?: boolean, disabled?: boolean) => ReactNode
+  yearStatus: ReactNode; sectionStatus: ReactNode; registrar: boolean; refresh: () => void
+}) {
+  const [grade, setGrade] = useState('')
+  const [sectionId, setSectionId] = useState('')
+  const [form, setForm] = useState<FormType>()
+  const [mode, setMode] = useState<ProcessingMode>()
+  const [input, setInput] = useState('')
+  const [lookup, setLookup] = useState<FormLookup>()
+  const [manualSearch, setManualSearch] = useState<{ query: string; attempt: number }>()
   const action = useAction()
   const [sf10Review, setSf10Review] = useState<{ enrollmentId?: number }>()
   const [preview, setPreview] = useState<FormPdf>()
-  const { detail } = source
+  const searchFeedbackId = useId()
+  const availableGrades = gradeLevels.filter(level => sections.some(section => section.grade_level === level))
+  const gradeSections = sections.filter(section => section.grade_level === Number(grade))
+  const section = gradeSections.find(entry => String(entry.id) === sectionId)
+  const busy = Boolean(action.pending)
+  const readyForForm = Boolean(section)
+  const readyForMode = readyForForm && Boolean(form) && (form !== 'sf10' || registrar)
+  const sectionToSearch = readyForMode && mode === 'individual' ? section?.id : undefined
+  const query = input.trim().replace(/\s+/g, ' ')
+  const manualAttempt = manualSearch?.query === query ? manualSearch.attempt : 0
+  const incompleteLrn = /^[0-9]+$/.test(query) && query.length !== 12
+  const searchKey = sectionToSearch !== undefined && query && !incompleteLrn
+    ? `${sectionToSearch}:${manualAttempt}:${query}` : undefined
+  const currentLookup = searchKey && lookup?.key === searchKey ? lookup : undefined
+  const result = currentLookup?.result
+  const learner = result?.learner
+  const unmatched = result != null && !learner && !result.ambiguous
 
-  async function openPdfPreview(form: FormType) {
-    setPreview(await loadFormPdf(form, source))
+  useEffect(() => {
+    if (!searchKey) return
+    const controller = new AbortController()
+    const timer = window.setTimeout(async () => {
+      try {
+        const result = await api<FormLearnerResult>(`/sections/${sectionToSearch}/students/lookup`, {
+          ...jsonBody('POST', { query }), signal: controller.signal,
+        })
+        if (!controller.signal.aborted) setLookup({ key: searchKey, result })
+      } catch {
+        if (!controller.signal.aborted) setLookup({ key: searchKey, failed: true })
+      }
+    }, manualAttempt ? 0 : 300)
+    return () => {
+      window.clearTimeout(timer)
+      controller.abort()
+    }
+  }, [searchKey, sectionToSearch, query, manualAttempt])
+
+  function resetLookup() {
+    setInput('')
+    setLookup(undefined)
+    setManualSearch(undefined)
+    action.clearNotice()
   }
 
-  function previewForm(form: FormType) {
-    void action.run(form, async () => {
+  function changeClass(nextGrade: string, nextSection: string) {
+    setGrade(nextGrade)
+    setSectionId(nextSection)
+    setForm(undefined)
+    setMode(undefined)
+    resetLookup()
+  }
+
+  function generate() {
+    if (!readyForMode || !section || !form) return
+    const source: FormSource | undefined = mode === 'batch' ? { section } : learner ? { detail: learner } : undefined
+    if (!source) return
+    void action.run('generating', async () => {
       try {
-        await openPdfPreview(form)
+        setPreview(await loadFormPdf(form, source))
       } catch (error) {
-        const review = form === 'sf10' && detail ? sf10ReviewTarget(error, detail.id) : undefined
+        const review = form === 'sf10' && source.detail ? sf10ReviewTarget(error, source.detail.id) : undefined
         if (!review) throw error
         setSf10Review(review)
       }
     })
   }
 
-  return <>
-    <div className="rr-buttons">
-      {(registrar ? formTypes : adviserFormTypes).map(form => {
-        const label = `${form.toUpperCase()}–JHS PDF`
-        return <button className="rr-button rr-button--secondary" type="button" key={form}
-          aria-haspopup="dialog" disabled={Boolean(action.pending)} aria-busy={action.pending === form}
-          onClick={() => previewForm(form)}>
-          <Eye size={16} aria-hidden="true" /> {label}
-        </button>
-      })}
-    </div>
-    <NoticeBox notice={action.notice} />
-    {sf10Review && detail && <Sf10ReviewDialog enrollmentId={sf10Review.enrollmentId} learnerName={detail.full_name}
-      onClose={() => setSf10Review(undefined)} onRecordChange={onRecordChange}
-      openPdfPreview={() => openPdfPreview('sf10')} />}
+  const feedback = result?.ambiguous ? 'More than one learner matches. Enter more of the name or use the LRN.'
+    : incompleteLrn ? 'The LRN must contain 12 digits.'
+    : currentLookup?.failed ? 'Couldn’t check this class.'
+    : searchKey && !currentLookup ? 'Checking this class…'
+    : undefined
+  const canGenerate = readyForMode && (mode === 'batch' || (mode === 'individual' && Boolean(learner)))
+  const selectedClass = section ? `Grade ${section.grade_level} · ${section.name}` : undefined
+
+  const steps = <div className="panel rr-forms-workflow">
+    <FormsStep number={1} title="Class details">
+      {yearStatus}
+      <div className="rr-forms-class">
+        {yearPicker(false, busy) || <Dropdown label="School year" disabled options={[]} placeholder="Select school year" />}
+        <Dropdown label="Grade level" value={grade} onChange={value => changeClass(value, '')} animateSelection
+          disabled={busy || !availableGrades.length} placeholder="Select grade level"
+          options={availableGrades.map(level => ({ value: level, label: `Grade ${level}` }))} />
+        <Dropdown label="Section" value={sectionId} onChange={value => changeClass(grade, value)} animateSelection
+          disabled={busy || !gradeSections.length} placeholder="Select section"
+          options={gradeSections.map(entry => ({ value: entry.id, label: entry.name }))} />
+      </div>
+      {sectionStatus}
+      {!yearStatus && !sectionStatus && !sections.length && <p className="rr-help">
+        {year ? 'No sections are available for this school year.' : 'No school years are available.'}
+      </p>}
+    </FormsStep>
+
+    <FormsStep number={2} title="Choose a form" locked={!readyForForm}>
+      <div className="rr-forms-choices" role="group" aria-label="DepEd form">
+        {formTypes.map(type => {
+          const { title, description } = formOptions[type]
+          const restricted = type === 'sf10' && !registrar
+          const selected = readyForForm && form === type
+          return <button key={type} type="button" className="rr-form-choice" disabled={!readyForForm || restricted || busy}
+            aria-pressed={selected} onClick={() => {
+              if (form === type) return
+              resetLookup()
+              setForm(type)
+              setMode(current => current ?? 'individual')
+            }}>
+            <span className="rr-form-choice-top">
+              <span className="rr-form-choice-code">{type.toUpperCase()}</span>
+              {restricted ? <LockKeyhole size={15} aria-hidden="true" />
+                : <span className="rr-form-choice-state" aria-hidden="true" />}
+            </span>
+            <strong>{title}</strong>
+            <small>{restricted ? 'Administrator access required.' : description}</small>
+          </button>
+        })}
+      </div>
+    </FormsStep>
+
+    <FormsStep number={3} title="Select learners" locked={!readyForMode}>
+      <div className="rr-segment" role="group" aria-label="Processing mode">
+        {(['individual', 'batch'] as const).map(option => (
+          <button key={option} type="button" aria-pressed={readyForMode && mode === option} disabled={!readyForMode || busy}
+            onClick={() => {
+              if (mode === option) return
+              resetLookup()
+              setMode(option)
+            }}>
+            {option === 'batch' ? 'Entire section' : 'One learner'}
+          </button>
+        ))}
+      </div>
+      {readyForMode && mode === 'individual' && <form className="rr-forms-search" onSubmit={event => {
+        event.preventDefault()
+        if (searchKey && !busy) setManualSearch({ query, attempt: manualAttempt + 1 })
+      }}>
+        <div className="rr-forms-search-controls">
+          <label><strong>Learner name or LRN</strong>
+            <span className="learner-match-input">
+              <input value={input} maxLength={160} autoComplete="off" placeholder="Enter a 12-digit LRN or learner name" readOnly={busy}
+                aria-invalid={unmatched} aria-describedby={searchFeedbackId} onChange={event => {
+                  const value = event.currentTarget.value
+                  if (value.trim().replace(/\s+/g, ' ') !== query) {
+                    setLookup(undefined)
+                    setManualSearch(undefined)
+                    action.clearNotice()
+                  }
+                  setInput(value)
+                }} />
+              <LearnerMatchIndicator matched={learner ? true : unmatched ? false : undefined} />
+            </span>
+          </label>
+          <button className="icon-button rr-forms-icon-button rr-forms-search-submit" type="submit"
+            aria-label="Search for learner" title="Search for learner" disabled={!searchKey || busy}>
+            <ArrowRight size={18} aria-hidden="true" />
+          </button>
+        </div>
+        <p className="rr-help">Search within {selectedClass}.</p>
+        <div id={searchFeedbackId} role="status">
+          {learner ? <div className="rr-forms-match"><strong>{learner.full_name}</strong><span>LRN {learner.lrn}</span></div>
+            : unmatched ? <div className="rr-forms-selection-message rr-forms-no-match">
+              <strong>No matching learner in this class</strong>
+              <p>Check the spelling or LRN, or choose a different class above.</p>
+            </div> : feedback && <p className="rr-help">{feedback}</p>}
+        </div>
+      </form>}
+      {readyForMode && mode === 'batch' && <div className="rr-forms-selection-message">
+        <p>Include all learners enrolled in <strong>{selectedClass}.</strong></p>
+        <p>{form === 'sf10' ? 'Every learner must have locked academic history.' : 'The PDF will include one report card for each learner.'}</p>
+      </div>}
+      <NoticeBox notice={action.notice} />
+    </FormsStep>
+  </div>
+
+  return <div className="rr-forms-layout">
+    {steps}
+    <FormsGenerationSummary key={form} form={form} year={year} selectedClass={selectedClass}
+      learners={mode === 'batch' ? 'Entire section' : learner?.full_name} busy={busy} canGenerate={canGenerate} onGenerate={generate} />
+    {sf10Review && learner && <Sf10ReviewDialog enrollmentId={sf10Review.enrollmentId} learnerName={learner.full_name}
+      onClose={() => setSf10Review(undefined)} onRecordChange={refresh}
+      openPdfPreview={async () => setPreview(await loadFormPdf('sf10', { detail: learner }))} />}
     {preview && <FilePreviewModal title={`${preview.form.toUpperCase()} preview`} name={preview.name}
       mime="application/pdf" file={preview} onClose={() => setPreview(undefined)} />}
-  </>
+  </div>
 }
 
 function MasterlistFormsDialog({ detail, registrar, onClose, refresh }: {
@@ -761,9 +996,9 @@ function TermAttendanceForm({ attendance, monthlyAction, disabled, onSave }: {
         <label>Days present<input type="number" min="0" max="366" step="1" value={daysPresent} disabled={disabled} onChange={(event) => setDaysPresent(event.target.value)} /></label>
       </div>
       {schoolDays !== '' && daysPresent !== '' && Number(schoolDays) >= Number(daysPresent) && <p className="rr-help">Days absent: {Number(schoolDays) - Number(daysPresent)}</p>}
-      <div className="rr-buttons rr-save-actions">
+      <div className="rr-buttons rr-attendance-actions">
         {monthlyAction}
-        <button className="rr-button" type="submit" disabled={disabled} aria-busy={disabled}>{disabled ? 'Saving…' : 'Save attendance'}</button>
+        <button className="rr-button rr-button--link" type="submit" disabled={disabled} aria-busy={disabled}>{disabled ? 'Saving…' : 'Save attendance'}</button>
       </div>
     </form>
   )
@@ -937,7 +1172,7 @@ function AttendanceSection({ detail, term, refresh }: { detail: StudentDetail; t
   }
 
   const monthlyAction = (canEdit || monthly.length > 0) && (
-    <button type="button" className="rr-button rr-button--secondary" aria-haspopup="dialog" disabled={busy}
+    <button type="button" className="rr-button rr-button--link" aria-haspopup="dialog" disabled={busy}
       onClick={() => { action.clearNotice(); setMonthlyOpen(true) }}>Edit monthly attendance</button>
   )
 
@@ -951,7 +1186,7 @@ function AttendanceSection({ detail, term, refresh }: { detail: StudentDetail; t
       {canEdit && !hasMonthlyAttendance ? <TermAttendanceForm key={JSON.stringify(attendance)} attendance={attendance}
         monthlyAction={monthlyAction} disabled={busy} onSave={saveTermAttendance} /> : <>
         {termTotals && <AttendanceTotalsSummary term={term} totals={termTotals} />}
-        {monthlyAction && <div className="rr-buttons rr-save-actions">{monthlyAction}</div>}
+        {monthlyAction && <div className="rr-buttons rr-attendance-actions">{monthlyAction}</div>}
       </>}
       <SchoolYearAttendance detail={detail} />
       <NoticeBox notice={action.notice} />
@@ -1366,7 +1601,7 @@ export function Sf10ReviewDialog({ enrollmentId, learnerName, requiredSchoolYear
 const displayGrade = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 })
 
 function SectionWorkspace({ view, section, year, years, registrar, refresh, revision, roster, paginate, term }: {
-  view: Exclude<View, 'setup'>; section: Section; year: Year; years: Year[]; registrar: boolean; refresh: () => void; revision: number
+  view: Exclude<View, 'setup' | 'forms'>; section: Section; year: Year; years: Year[]; registrar: boolean; refresh: () => void; revision: number
   roster: ReturnType<typeof useRemote<Student[]>>; paginate: boolean; term: number
 }) {
   const [selected, setSelected] = useState<number>()
@@ -1379,34 +1614,23 @@ function SectionWorkspace({ view, section, year, years, registrar, refresh, revi
     detailPanel.current?.scrollIntoView({ block: 'nearest' })
   }, [selected])
   return (
-    <>
-      {view === 'forms' && <Panel title="Batch PDFs" description="Generate print-ready forms for the selected section." icon={<Files size={20} aria-hidden="true" />}>
-        <FormDownloads registrar={registrar} section={section} />
-        {registrar && <p className="rr-help">The SF10 batch requires locked history for every learner.</p>}
-      </Panel>}
-      <div className={`rr-roster-layout${selected != null ? ' rr-roster-layout--selected' : ''}`}>
-        <Panel title={view === 'forms' ? 'Individual PDFs' : 'Learners'} hideHeading={view !== 'forms'}
-          description={`${year.name} · Grade ${section.grade_level} – ${section.name}${roster.data ? ` · ${roster.data.length} learners` : ''}`}
-          icon={<UsersRound size={20} aria-hidden="true" />}>
-          <RemoteStatus busy={roster.busy && !roster.data} error={roster.error} onRetry={refresh} />
-          {roster.data && <StudentList students={roster.data} selected={selected} promotion={promotion} paginate={paginate}
-            onSelect={(id) => setSelected(id === selected ? undefined : id)} />}
-        </Panel>
-        {selected != null && (
-          <div className="rr-detail" ref={detailPanel} tabIndex={-1} role="region" aria-label="Selected learner record">
-            <RemoteStatus busy={detail.busy && !detail.data} error={detail.error} onRetry={refresh} />
-            {detail.data && <>
-              {view === 'promotion' && <PromotionReview key={selected} detail={detail.data} section={section} year={year} years={years} refresh={refresh} />}
-              {view === 'grades' && <LearnerGradeEditor key={`${selected}-${term}`} detail={detail.data} term={term} refresh={refresh} />}
-              {view === 'records' && <MasterlistProfile key={selected} detail={detail.data} registrar={registrar} refresh={refresh} />}
-              {view === 'forms' && <Panel title={detail.data.full_name} description={`LRN ${detail.data.lrn}`} icon={<Files size={20} aria-hidden="true" />}>
-                <FormDownloads key={selected} registrar={registrar} detail={detail.data} onRecordChange={refresh} />
-              </Panel>}
-            </>}
-          </div>
-        )}
-      </div>
-    </>
+    <div className={`rr-roster-layout${selected != null ? ' rr-roster-layout--selected' : ''}`}>
+      <Panel title="Learners" hideHeading icon={<UsersRound size={20} aria-hidden="true" />}>
+        <RemoteStatus busy={roster.busy && !roster.data} error={roster.error} onRetry={refresh} />
+        {roster.data && <StudentList students={roster.data} selected={selected} promotion={promotion} paginate={paginate}
+          onSelect={(id) => setSelected(id === selected ? undefined : id)} />}
+      </Panel>
+      {selected != null && (
+        <div className="rr-detail" ref={detailPanel} tabIndex={-1} role="region" aria-label="Selected learner record">
+          <RemoteStatus busy={detail.busy && !detail.data} error={detail.error} onRetry={refresh} />
+          {detail.data && <>
+            {view === 'promotion' && <PromotionReview key={selected} detail={detail.data} section={section} year={year} years={years} refresh={refresh} />}
+            {view === 'grades' && <LearnerGradeEditor key={`${selected}-${term}`} detail={detail.data} term={term} refresh={refresh} />}
+            {view === 'records' && <MasterlistProfile key={selected} detail={detail.data} registrar={registrar} refresh={refresh} />}
+          </>}
+        </div>
+      )}
+    </div>
   )
 }
 
@@ -2036,12 +2260,13 @@ export function Records({ user, view, yearId, onChange }: { user: User; view: Vi
   const sectionResponse = useRemote<Section[]>(year ? `/sections?year_id=${year.id}` : undefined, revision)
   const sections = sectionResponse.data ?? []
   const section = sections.find((entry) => entry.id === sectionId) ?? sections[0]
-  const roster = useRemote<Student[]>(view !== 'setup' && section ? `/sections/${section.id}/students` : undefined, revision)
+  const roster = useRemote<Student[]>(paginate && section ? `/sections/${section.id}/students` : undefined, revision)
   const studentCount = roster.data?.length
   function retry() { setRevision((value) => value + 1) }
   function refresh() { retry(); onChange?.() }
-  const yearPicker = (showIcon = true) => year && (
+  const yearPicker = (showIcon = true, disabled = false) => year && (
     <Dropdown label={<>{showIcon && <CalendarDays size={16} aria-hidden="true" />}School year</>} value={year.id} animateSelection
+      disabled={disabled}
       onChange={value => { setYearOverride({ external: yearId, id: Number(value) }); setSectionId(undefined) }}
       options={years.map(entry => ({ value: entry.id, label: `${entry.name}${entry.active ? ' · Active' : ''}` }))} />
   )
@@ -2061,7 +2286,7 @@ export function Records({ user, view, yearId, onChange }: { user: User; view: Vi
         <p className="rr-loading" role="status">{sectionLoading ? 'Loading sections…' : 'Loading learners…'}</p>
       </div> : <div className="rr-section-result" key={`${year?.id ?? ''}:${section?.id ?? ''}`}>
         {sectionStatus}
-        {view !== 'setup' && year && section
+        {view !== 'setup' && view !== 'forms' && year && section
           ? <SectionWorkspace view={view} section={section} year={year} years={years} registrar={registrar}
             refresh={refresh} revision={revision} roster={roster} paginate={paginate} term={term} />
           : !schoolYears.busy && !schoolYears.error && !sectionResponse.busy && !sectionResponse.error &&
@@ -2072,9 +2297,12 @@ export function Records({ user, view, yearId, onChange }: { user: User; view: Vi
   return (
     <div className={pageLayout ? `rr-page rr-page--${pageLayout}` : 'rr-page'}>
       {!canAccess ? <Empty title="Administrator access required" standalone>Only administrators can use this workflow.</Empty> : <>
-        {yearStatus}
+        {view !== 'forms' && yearStatus}
         {view === 'setup' ? (
           <SchoolSetup registrar={registrar} {...setupData} />
+        ) : view === 'forms' ? (
+          <FormsWorkflow key={year?.id} year={year} sections={sections} yearPicker={yearPicker} yearStatus={yearStatus}
+            sectionStatus={sectionStatus} registrar={registrar} refresh={refresh} />
         ) : view === 'grades' && year ? (
           <GradeWorkspace section={section} refresh={refresh}
             filters={<>{yearPicker()}{sectionPicker}</>}>

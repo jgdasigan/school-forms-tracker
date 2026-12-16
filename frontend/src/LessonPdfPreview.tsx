@@ -4,6 +4,9 @@ import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 
 GlobalWorkerOptions.workerSrc = workerUrl
 
+type ThumbnailSize = { width: number; height: number }
+const compactThumbnail: ThumbnailSize = { width: 160, height: 128 }
+
 function loadPdf(data: ArrayBuffer) {
   return getDocument({ data, enableXfa: false, isOffscreenCanvasSupported: false, isImageDecoderSupported: false })
 }
@@ -38,8 +41,8 @@ export async function* pdfPrintPages(file: Blob, signal: AbortSignal) {
   }
 }
 
-function PageCanvas({ pdf, page, thumbnail = false, zoom = 100, onMeasure }: {
-  pdf: PDFDocumentProxy; page: number; thumbnail?: boolean; zoom?: number; onMeasure?: (ratio: number) => void
+function PageCanvas({ pdf, page, thumbnail, zoom = 100, onMeasure }: {
+  pdf: PDFDocumentProxy; page: number; thumbnail?: ThumbnailSize; zoom?: number; onMeasure?: (ratio: number) => void
 }) {
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
   const canvas = useRef<HTMLCanvasElement>(null)
@@ -52,7 +55,7 @@ function PageCanvas({ pdf, page, thumbnail = false, zoom = 100, onMeasure }: {
       if (!active) return
       const { width, height } = pdfPage.getViewport({ scale: 1 })
       onMeasure?.(width / height)
-      const scale = thumbnail ? Math.min(160 / width, 128 / height, 2)
+      const scale = thumbnail ? Math.min(thumbnail.width / width, thumbnail.height / height, 2)
         : Math.min(1000 * (zoom / 100) / width, 1450 * (zoom / 100) / height, 3)
       const viewport = pdfPage.getViewport({ scale })
       element.width = Math.ceil(viewport.width)
@@ -71,7 +74,7 @@ function PageCanvas({ pdf, page, thumbnail = false, zoom = 100, onMeasure }: {
 
   return <>
     <canvas ref={canvas} hidden={status !== 'ready'} role={thumbnail ? undefined : 'img'}
-      aria-hidden={thumbnail || undefined} aria-label={thumbnail ? undefined : `PDF preview, page ${page}`} />
+      aria-hidden={thumbnail ? true : undefined} aria-label={thumbnail ? undefined : `PDF preview, page ${page}`} />
     {!thumbnail && status === 'error' && <p className="file-preview-page-error" role="alert">Couldn’t render page {page}. You can still download the PDF.</p>}
   </>
 }
@@ -122,7 +125,9 @@ function PdfPages({ pdf, ratio, zoom }: { pdf: PDFDocumentProxy; ratio: number; 
   )
 }
 
-export default function LessonPdfPreview({ file, thumbnail = false, zoom = 100 }: { file: Blob; thumbnail?: boolean; zoom?: number }) {
+export default function LessonPdfPreview({ file, thumbnail, zoom = 100 }: {
+  file: Blob; thumbnail?: true | ThumbnailSize; zoom?: number
+}) {
   const [loaded, setLoaded] = useState<{ file: Blob; pdf: PDFDocumentProxy; ratio: number }>()
   const [failedFile, setFailedFile] = useState<Blob>()
 
@@ -145,7 +150,7 @@ export default function LessonPdfPreview({ file, thumbnail = false, zoom = 100 }
   }, [file])
 
   const doc = loaded?.file === file ? loaded : undefined
-  if (thumbnail) return doc ? <PageCanvas pdf={doc.pdf} page={1} thumbnail /> : null
+  if (thumbnail) return doc ? <PageCanvas pdf={doc.pdf} page={1} thumbnail={thumbnail === true ? compactThumbnail : thumbnail} /> : null
   if (failedFile === file) return <p role="alert">This PDF couldn’t be previewed. You can still download it.</p>
   if (!doc) return <p role="status">Loading PDF pages…</p>
   return <PdfPages pdf={doc.pdf} ratio={doc.ratio} zoom={zoom} />

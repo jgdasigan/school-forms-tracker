@@ -699,6 +699,63 @@ def test_learner_lookup_returns_latest_visible_enrollment_without_profile_detail
     assert sum(learner["full_name"] == "Demo A. Learner" for learner in capped["learners"]) == 1
 
 
+def test_form_lookup_validates_lrns_and_names_within_the_selected_class(client):
+    admin = signed_in(client, REGISTRAR)
+    year = post(client, "years", admin, name="2026-2027", active=True)
+    next_year = post(client, "years", admin, name="2027-2028")
+    section = post(client, "sections", admin, year_id=year["id"], name="Courage", grade_level=7)
+    other_section = post(client, "sections", admin, year_id=year["id"], name="Service", grade_level=7)
+    next_section = post(client, "sections", admin, year_id=next_year["id"], name="Courage", grade_level=8)
+    post(client, "staff", admin, name="Test Adviser", email=ADVISER, password=PASSWORD,
+         role="adviser", section_id=section["id"])
+    adviser = signed_in(client, ADVISER)
+    lrn = "012345678901"
+
+    with Session(main.engine) as db:
+        db.add_all([
+            academic.Student(lrn=lrn, full_name="Ana de León"),
+            academic.Student(lrn="012345678902", full_name="Ana de León Reyes"),
+            academic.Student(lrn="012345678903", full_name="Juan Sample"),
+            academic.Student(lrn="012345678904", full_name="Nina Sample"),
+        ])
+        db.flush()
+        db.add_all([
+            academic.Enrollment(id=101, lrn=lrn, section_id=section["id"], year_id=year["id"]),
+            academic.Enrollment(lrn="012345678902", section_id=section["id"], year_id=year["id"]),
+            academic.Enrollment(lrn="012345678903", section_id=other_section["id"], year_id=year["id"]),
+            academic.Enrollment(id=201, lrn=lrn, section_id=next_section["id"], year_id=next_year["id"]),
+            academic.Enrollment(lrn="012345678904", section_id=next_section["id"], year_id=next_year["id"]),
+        ])
+        db.commit()
+
+    def path(classroom):
+        return f"sections/{classroom['id']}/students/lookup"
+
+    def lookup(query, classroom=section, headers=adviser):
+        response = client.post(path(classroom), headers=headers, json={"query": query})
+        assert response.status_code == 200, response.text
+        assert response.headers["cache-control"] == "no-store"
+        return response.json()
+
+    match = {"learner": {"id": 101, "lrn": lrn, "full_name": "Ana de León"}, "ambiguous": False}
+    no_match = {"learner": None, "ambiguous": False}
+    assert client.post(path(section), json={"query": lrn}).status_code == 401
+    assert client.post(path(next_section), headers=adviser, json={"query": lrn}).status_code == 404
+    assert lookup(lrn) == match
+    assert lookup("  ANA de   Leon ") == match
+    assert lookup("Rey, Ana")["learner"]["lrn"] == "012345678902"
+    assert lookup("Ana") == {"learner": None, "ambiguous": True}
+    assert lookup("012345678903", headers=admin) == no_match
+    assert lookup("Nina Sample", headers=admin) == no_match
+    assert lookup("%", headers=admin) == no_match
+    assert lookup(lrn, next_section, admin)["learner"]["id"] == 201
+
+    single = client.get(f"forms/sf9/{match['learner']['id']}", headers=adviser)
+    assert single.status_code == 200 and len(PdfReader(BytesIO(single.content)).pages) == 1
+    batch = client.get(f"forms/sf9/sections/{section['id']}", headers=adviser)
+    assert batch.status_code == 200 and len(PdfReader(BytesIO(batch.content)).pages) == 2
+
+
 def _ecr_workbook():
     workbook = Workbook()
     workbook.active.title = "Home"
