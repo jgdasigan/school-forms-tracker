@@ -1,9 +1,9 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { ArrowRight, LogOut } from 'lucide-react'
-import { ApiError, api } from '../api'
+import { ApiError, type User } from '../api'
 import {
-  attributeLabels, beginCognitoSignIn, completeCognitoPasswordChange, endCognitoSession,
-  loadCognitoAccessToken, type RequiredAttribute,
+  attributeLabels, beginCognitoSignIn, cognitoApi, CognitoSessionMissing, completeCognitoPasswordChange,
+  endCognitoSession, type RequiredAttribute,
 } from '../lib/cognito'
 import { EntryLayout } from './EntryLayout'
 
@@ -11,26 +11,19 @@ type Status =
   | { phase: 'checking' }
   | { phase: 'signed-out' }
   | { phase: 'new-password'; attributes: RequiredAttribute[] }
-  | { phase: 'signed-in'; message?: string }
+  | { phase: 'blocked'; message: string }
+  | { phase: 'signed-in'; user: User }
 
-async function verifySession(signal?: AbortSignal): Promise<Status> {
-  const accessToken = await loadCognitoAccessToken()
-  if (!accessToken) return { phase: 'signed-out' }
-
+async function openWorkspace(signal?: AbortSignal): Promise<Status> {
   try {
-    const health = await api<{ status: string }>('/health/authenticated', {
-      headers: { Authorization: `Bearer ${accessToken}` },
-      signal,
-    })
-    if (health.status !== 'ok') throw new Error('Unexpected health response.')
-    return { phase: 'signed-in' }
+    return { phase: 'signed-in', user: await cognitoApi<User>('/auth/me', { signal }) }
   } catch (error) {
-    const rejected = error instanceof ApiError && (error.status === 401 || error.status === 403)
+    if (error instanceof CognitoSessionMissing) return { phase: 'signed-out' }
     return {
-      phase: 'signed-in',
-      message: rejected
-        ? 'The API did not accept your Cognito access token. Ask the administrator to check the API’s Cognito settings.'
-        : 'SMART could not verify your session with the API. Reload this page to retry.',
+      phase: 'blocked',
+      message: error instanceof ApiError && error.status === 403
+        ? error.message
+        : 'SMART could not open your workspace. Check your connection or ask the administrator to verify the workspace API deployment.',
     }
   }
 }
@@ -54,7 +47,9 @@ function signInMessage(error: unknown) {
   }
 }
 
-export default function CognitoPilot() {
+export default function CognitoWorkspace({ children }: {
+  children: (user: User, onLogout: () => Promise<void>, request: typeof cognitoApi) => ReactNode
+}) {
   const [status, setStatus] = useState<Status>({ phase: 'checking' })
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
@@ -62,7 +57,7 @@ export default function CognitoPilot() {
 
   useEffect(() => {
     const controller = new AbortController()
-    void verifySession(controller.signal).then(result => {
+    void openWorkspace(controller.signal).then(result => {
       if (!controller.signal.aborted) setStatus(result)
     }).catch(() => {
       if (!controller.signal.aborted) setStatus({ phase: 'signed-out' })
@@ -86,7 +81,7 @@ export default function CognitoPilot() {
           status.attributes.map(attribute => [attribute, String(form.get(attribute) ?? '').trim()]),
         ))
         : await beginCognitoSignIn(String(form.get('email') ?? ''), password)
-      setStatus(step.phase === 'authenticated' ? await verifySession() : step)
+      setStatus(step.phase === 'authenticated' ? await openWorkspace() : step)
     } catch (error) {
       setMessage(signInMessage(error))
     } finally {
@@ -99,11 +94,16 @@ export default function CognitoPilot() {
     setStatus({ phase: 'signed-out' })
   }
 
+  async function closeSession() {
+    await endCognitoSession()
+    returnToSignIn()
+    window.location.hash = '#/overview'
+  }
+
   async function signOut() {
     setBusy(true)
     try {
-      await endCognitoSession()
-      returnToSignIn()
+      await closeSession()
     } catch {
       setMessage('Could not sign out. Please try again.')
     } finally {
@@ -111,12 +111,14 @@ export default function CognitoPilot() {
     }
   }
 
+  if (status.phase === 'signed-in') return children(status.user, closeSession, cognitoApi)
+
   return (
     <EntryLayout>
       <section className="entry-form panel" aria-busy={status.phase === 'checking' || busy}>
         {status.phase === 'checking' ? (
           <><h2>Sign in</h2><p className="muted" role="status">Checking your sign-in…</p></>
-        ) : status.phase !== 'signed-in' ? (
+        ) : status.phase !== 'blocked' ? (
           <>
             <h2>{changingPassword ? 'Create a new password' : 'Sign in'}</h2>
             <p className="muted">{changingPassword
@@ -145,10 +147,9 @@ export default function CognitoPilot() {
           </>
         ) : (
           <>
-            <h2>{status.message ? 'Could not verify sign-in' : 'Sign-in verified'}</h2>
-            <p className="muted">This pilot checks authentication. Student records and SF10 requests are not available here yet.</p>
+            <h2>Could not open your workspace</h2>
+            <p className="notice error" role="alert">{status.message}</p>
             <div className="login-form">
-              {status.message && <p className="notice error" role="alert">{status.message}</p>}
               {message && <p className="notice error" role="alert">{message}</p>}
               <button type="button" className="button primary" disabled={busy} onClick={() => void signOut()}>
                 {busy ? 'Signing out…' : 'Sign out'} <LogOut size={17} aria-hidden="true" />

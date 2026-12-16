@@ -43,7 +43,7 @@ function installBrowser(t) {
   })
 }
 
-test('direct SRP sign-in completes the first-login password change before storing an access token', async t => {
+test('first-login password change allows the Cognito access token to open the staff workspace', async t => {
   installBrowser(t)
   const requests = []
   const email = 'teacher@example.test'
@@ -53,9 +53,15 @@ test('direct SRP sign-in completes the first-login password change before storin
   const encode = payload => Buffer.from(JSON.stringify(payload)).toString('base64url')
   const jwt = extra => `${encode({ alg: 'RS256' })}.${encode({ ...claims, ...extra })}.test-signature`
   const accessToken = jwt({ token_use: 'access', scope: 'aws.cognito.signin.user.admin' })
+  const profile = { id: claims.sub, email, name: 'Test Teacher', role: 'adviser' }
 
   globalThis.fetch.mock.mockImplementation(async (input, options) => {
     const request = new Request(input, options)
+    if (request.url === `${apiUrl}/api/auth/me`) {
+      assert.equal(request.headers.get('Authorization'), `Bearer ${accessToken}`)
+      requests.push('staff-profile')
+      return Response.json(profile)
+    }
     assert.equal(new URL(request.url).origin, endpoint)
     const operation = request.headers.get('x-amz-target')
     const payload = await request.json()
@@ -99,6 +105,10 @@ test('direct SRP sign-in completes the first-login password change before storin
   })
 
   const cognito = await vite.ssrLoadModule('/src/lib/cognito.ts')
+  const { setSession } = await vite.ssrLoadModule('/src/api.ts')
+  setSession('local-session-token')
+  t.after(() => setSession(null))
+  await assert.rejects(cognito.cognitoApi('/auth/me'), cognito.CognitoSessionMissing)
   assert.deepEqual(await cognito.beginCognitoSignIn(email, temporaryPassword), {
     phase: 'new-password', attributes: ['given_name', 'family_name'],
   })
@@ -107,9 +117,10 @@ test('direct SRP sign-in completes the first-login password change before storin
     phase: 'authenticated',
   })
   assert.equal(await cognito.loadCognitoAccessToken(), accessToken)
+  assert.deepEqual(await cognito.cognitoApi('/auth/me'), profile)
   await cognito.endCognitoSession()
-  assert.equal(await cognito.loadCognitoAccessToken(), null)
-  assert.deepEqual(requests, ['AWSCognitoIdentityProviderService.InitiateAuth', 'PASSWORD_VERIFIER', 'NEW_PASSWORD_REQUIRED'])
+  await assert.rejects(cognito.cognitoApi('/auth/me'), cognito.CognitoSessionMissing)
+  assert.deepEqual(requests, ['AWSCognitoIdentityProviderService.InitiateAuth', 'PASSWORD_VERIFIER', 'NEW_PASSWORD_REQUIRED', 'staff-profile'])
 })
 
 test('a protected health request uses the explicit Cognito token without touching local sign-in', async t => {

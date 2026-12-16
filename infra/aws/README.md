@@ -57,6 +57,8 @@ In the Amplify production environment, set these public build variables, then re
 
 Do not upload `backend/.env` to Amplify. On the SMART page, enter the Cognito user's email and temporary password. SMART prompts for a new password if Cognito requires one, then opens the workspace with the user's staff role. Use **School Data Management** to verify that a registrar can create and activate a school year and an adviser can view it. To use the existing local SQL-backed sign-in, leave the Cognito variables unset in local development.
 
+If sign-in doesn't open the dashboard, check the deployed API first. Visiting `/api/auth/me` without credentials should return `401`; a `404` means the workspace route hasn't been deployed. A `403` after sign-in usually means the user needs a SMART group assignment.
+
 ## 3. Remaining school workflows
 
 - Lambda sets `SMART_RECORDS_TABLE` and `SMART_FILES_BUCKET`. The DynamoDB table has string `pk` and `sk` keys with no indexes yet. School years use the `SCHOOL_YEARS` partition, with year items and a single `ACTIVE` item so only one year is active. Sections, student records, grades, forms, SF10 requests, and planner data still need to be migrated.

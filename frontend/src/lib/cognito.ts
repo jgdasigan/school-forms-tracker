@@ -2,6 +2,7 @@ import { Amplify } from 'aws-amplify'
 import { confirmSignIn, fetchAuthSession, signIn, signOut, type SignInOutput } from 'aws-amplify/auth'
 import { cognitoUserPoolsTokenProvider } from 'aws-amplify/auth/cognito'
 import { sessionStorage } from 'aws-amplify/utils'
+import { ApiError, api } from '../api'
 
 export const attributeLabels = {
   email: 'Email address',
@@ -53,6 +54,20 @@ export async function completeCognitoPasswordChange(password: string, userAttrib
 export async function loadCognitoAccessToken() {
   configureCognito()
   return (await fetchAuthSession()).tokens?.accessToken.toString() ?? null
+}
+
+export class CognitoSessionMissing extends ApiError {
+  constructor() {
+    super(401, 'Your session expired. Please sign in again.')
+  }
+}
+
+export async function cognitoApi<T>(path: string, options?: RequestInit): Promise<T> {
+  const token = await loadCognitoAccessToken()
+  if (!token) throw new CognitoSessionMissing()
+  const headers = new Headers(options?.headers)
+  headers.set('Authorization', `Bearer ${token}`)
+  return api<T>(path, { ...options, headers })
 }
 
 export async function endCognitoSession() {

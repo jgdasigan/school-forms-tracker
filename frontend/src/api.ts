@@ -1,4 +1,4 @@
-export type User = { id: number; name: string; email: string; role: 'registrar' | 'adviser' }
+export type User = { id: number | string; name: string; email: string; role: 'registrar' | 'adviser' }
 export type LoginResult = { token: string; user: User }
 export const staffRoleLabels: Record<User['role'], string> = { registrar: 'Administrator', adviser: 'Adviser' }
 
