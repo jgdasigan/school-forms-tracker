@@ -30,7 +30,7 @@ const titles: Record<View, string> = {
   forms: 'DepEd Forms',
   releases: 'SF10 Requests & Releases',
   audit: 'Reports & Audit',
-  calendar: 'My calendar',
+  calendar: 'My Calendar',
   tasks: 'Task Board',
   request: 'Request an SF10',
   'request-status': 'Check request status',

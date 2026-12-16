@@ -177,6 +177,8 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
+.calendar-details-title { display: flex; align-items: center; gap: .3rem; }
+.calendar-details-title h3 { min-width: 0; }
 .calendar-details-heading h3 { font-size: 1rem; }
 .calendar-details-heading p { color: var(--planner-muted); font-size: .76rem; margin-top: .2rem; }
 .calendar-details-body {
@@ -262,8 +264,9 @@
   font-size: .8rem;
   font-weight: 650;
 }
-.calendar-detail-action:disabled { cursor: default; }
-.calendar-detail-action:hover:not(:disabled) { background: var(--planner-wash); color: var(--planner-accent); }
+.calendar-detail-action:is(:disabled, [aria-disabled="true"]) { cursor: default; }
+.calendar-detail-action:hover:not(:disabled, [aria-disabled="true"]) { background: var(--planner-wash); color: var(--planner-accent); }
+.calendar-detail-action.calendar-class-edit { flex: none; justify-content: center; inline-size: 1.65rem; block-size: 1.65rem; padding: 0; }
 .calendar-add-action { color: var(--planner-accent); }
 .planner-shell .calendar-assignments { list-style: disc; padding-inline-start: 1rem; }
 .calendar-assignments li + li { margin-top: .3rem; }

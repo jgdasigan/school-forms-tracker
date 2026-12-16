@@ -38,7 +38,7 @@ function message(error: unknown) {
   return error instanceof Error ? error.message : 'Something went wrong. Please try again.'
 }
 
-export function CalendarDetails({ title, subtitle, classDetails, description, path, onClose, onEdit, complete }: {
+export function CalendarDetails({ title, subtitle, classDetails, description, path, onClose, onEdit, complete, modal = false }: {
   title: string
   subtitle: string
   classDetails?: string
@@ -46,6 +46,7 @@ export function CalendarDetails({ title, subtitle, classDetails, description, pa
   path: string
   onClose: () => void
   onEdit: () => void
+  modal?: boolean
   complete?: { done: boolean; status: TaskStatus; busy: boolean; error: string; toggle: () => void }
 }) {
   const [lesson, setLesson] = useState<Lesson>()
@@ -180,6 +181,11 @@ export function CalendarDetails({ title, subtitle, classDetails, description, pa
     )
   }
 
+  const detailsSubtitle = classDetails ? `${subtitle} · ${classDetails}` : subtitle
+  const editClass = classDetails && <button type="button" className={modal ? 'button secondary' : 'calendar-detail-action calendar-class-edit'}
+    disabled={busy} onClick={onEdit} aria-label="Edit recurring class" title={modal ? undefined : 'Edit recurring class'}>
+    <Pencil size={modal ? 14 : 11} aria-hidden="true" /> {modal && 'Edit recurring class'}
+  </button>
   const body = (
       <div className="calendar-details-body">
         {!classDetails && <div className="calendar-entry-actions">
@@ -191,7 +197,8 @@ export function CalendarDetails({ title, subtitle, classDetails, description, pa
             <button type="button" className="calendar-detail-action" disabled={busy} onClick={onEdit} aria-label={complete ? 'Edit task' : 'Edit entry'}>
               <Pencil size={14} aria-hidden="true" /> {complete ? 'Edit task' : 'Edit'}
             </button>
-            {complete && <button type="button" className="calendar-detail-action" disabled={busy || complete.busy} onClick={complete.toggle}>
+            {complete && <button type="button" className="calendar-detail-action" disabled={busy}
+              aria-disabled={complete.busy} onClick={() => { if (!complete.busy) complete.toggle() }}>
               <Check size={15} aria-hidden="true" /> {complete.done ? 'Reopen' : 'Complete'}
             </button>}
           </div>
@@ -229,12 +236,9 @@ export function CalendarDetails({ title, subtitle, classDetails, description, pa
       </div>
   )
 
-  if (complete || classDetails) return (
-    <Modal title={title} description={classDetails ? `${subtitle} · ${classDetails}` : `Task details · ${subtitle}`}
-      className="planner-shell calendar-entry-dialog" onClose={onClose} busy={busy}
-      footer={classDetails && <button type="button" className="button secondary" disabled={busy} onClick={onEdit}>
-        <Pencil size={14} aria-hidden="true" /> Edit recurring class
-      </button>}>
+  if (modal) return (
+    <Modal title={title} description={detailsSubtitle}
+      className="planner-shell calendar-entry-dialog" onClose={onClose} busy={busy} footer={editClass}>
       {body}
     </Modal>
   )
@@ -249,8 +253,8 @@ export function CalendarDetails({ title, subtitle, classDetails, description, pa
       }}>
       <header className="calendar-details-head">
         <div className="calendar-details-heading">
-          <h3>{title}</h3>
-          <p>{subtitle}</p>
+          <div className="calendar-details-title"><h3>{title}</h3>{editClass}</div>
+          <p>{detailsSubtitle}</p>
         </div>
         <button ref={close} className="planner-icon" type="button" aria-label="Close entry details" disabled={busy} onClick={onClose}><X size={19} /></button>
       </header>

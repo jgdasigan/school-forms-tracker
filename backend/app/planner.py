@@ -4,13 +4,12 @@ from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
-from sqlalchemy import Boolean, CheckConstraint, Date, ForeignKey, Index, Integer, String, Table, Time, inspect, select
+from sqlalchemy import Boolean, CheckConstraint, Date, ForeignKey, Index, Integer, String, Time, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Mapped, Session, mapped_column
-from sqlalchemy.schema import CreateColumn
 
 from .auth import User, current_user
-from .db import Base, get_db
+from .db import Base, ensure_columns, get_db
 
 router = APIRouter(prefix="/planner", tags=["Planner"])
 MANILA = ZoneInfo("Asia/Manila")
@@ -106,26 +105,12 @@ class PlannerTask(OwnedPlannerRecord, Base):
             self.stage = value
 
 
-def _ensure_columns(engine: Engine, table: Table, fields: tuple[str, ...]) -> None:
-    # create_all does not upgrade existing databases.
-    with engine.begin() as connection:
-        if connection.dialect.name == "sqlite":
-            # Lock before checking columns so concurrent startups cannot apply the same change.
-            connection.exec_driver_sql("BEGIN IMMEDIATE")
-        columns = {column["name"] for column in inspect(connection).get_columns(table.name)}
-        guard = " IF NOT EXISTS" if connection.dialect.name == "postgresql" else ""
-        for field in fields:
-            if field not in columns:
-                ddl = CreateColumn(table.c[field]).compile(dialect=connection.dialect)
-                connection.exec_driver_sql(f"ALTER TABLE {table.name} ADD COLUMN{guard} {ddl}")
-
-
 def ensure_task_board_columns(engine: Engine) -> None:
-    _ensure_columns(engine, PlannerTask.__table__, ("stage", "priority", "color"))
+    ensure_columns(engine, PlannerTask.__table__, ("stage", "priority", "color"))
 
 
 def ensure_schedule_columns(engine: Engine) -> None:
-    _ensure_columns(engine, PlannerSchedule.__table__, ("weekday_mask",))
+    ensure_columns(engine, PlannerSchedule.__table__, ("weekday_mask",))
 
 
 class PlannerFields(BaseModel):

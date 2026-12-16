@@ -7,11 +7,11 @@ from fastapi.testclient import TestClient
 from openpyxl import Workbook
 from pypdf import PdfReader
 from reportlab.pdfgen import canvas
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, inspect
 from sqlalchemy.orm import Session
 
-from app import auth, forms, main, release_mail, releases
-from app.db import get_db
+from app import academic, auth, forms, main, release_mail, releases
+from app.db import ensure_columns, get_db
 
 PASSWORD = "Only-for-RAPID-test-2026"
 REGISTRAR = "registrar@example.com"
@@ -182,13 +182,19 @@ def test_authenticated_workflow_from_masterlist_to_sf10_release(client, monkeypa
     assert client.patch(request_path, headers=registrar, json={"status": "Released"}).status_code == 409
     for status in ("Processing", "On Hold", "Processing", "Ready for Release"):
         assert client.patch(request_path, headers=registrar, json={"status": status}).status_code == 200
+    assert client.get(f"{request_path}/release-readiness", headers=registrar).status_code == 204
     assert client.patch(request_path, headers=registrar, json={"status": "Released"}).status_code == 422
-    payload = {"status": "Released", "recipient": "Receiving Registrar"}
+    payload = {"status": "Released", "recipient": "Receiving Registrar", "recipient_contact": "records@Example.com"}
+    assert client.patch(request_path, headers=registrar, json={**payload, "recipient_contact": None}).status_code == 422
+    for invalid_contact in ("records@", "123", "alphabetic", "1234567890123456"):
+        invalid = client.patch(request_path, headers=registrar, json={**payload, "recipient_contact": invalid_contact})
+        assert invalid.status_code == 422 and invalid_contact not in invalid.text
     released = client.patch(request_path, headers=registrar, json=payload).json()
     assert released["status"] == "Released"
     assert released["releasing_staff"] == "School Registrar" and released["released_at"].endswith("+00:00")
     assert released["recipient"] == payload["recipient"]
     assert client.patch(request_path, headers=registrar, json=payload).status_code == 200
+    assert client.patch(request_path, headers=registrar, json={**payload, "recipient_contact": "+63 917 123 4567"}).status_code == 409
     assert post(client, "public/requests/status", {}, ticket=receipt["ticket"]) == {
         **{key: released[key] for key in ("ticket", "status", "created_at", "released_at")},
         "lrn_last_four": "8901", "masked_student_name": "D••• L•••",
@@ -198,6 +204,9 @@ def test_authenticated_workflow_from_masterlist_to_sf10_release(client, monkeypa
     assert client.post(delivery_path, headers=adviser).status_code == 403
     assert client.post("public/requests/pdf", json={"ticket": receipt["ticket"]}).status_code == 422
     code = client.get(delivery_path, headers=registrar).json()["access_code"]
+    audit_pdf_path = f"release-audit/{item['id']}/pdf"
+    assert client.get(audit_pdf_path).status_code == 401
+    assert client.get(audit_pdf_path, headers=adviser).status_code == 403
     assert client.post(delivery_path, headers=registrar).json() == {"access_code": code}
     for ticket, candidate in ((receipt["ticket"], "wrong"), (receipt["ticket"], "é"), ("000-00000", code)):
         denied = client.post("public/requests/pdf", json={"ticket": ticket, "access_code": candidate})
@@ -212,6 +221,9 @@ def test_authenticated_workflow_from_masterlist_to_sf10_release(client, monkeypa
         assert downloaded.headers["cache-control"] == "no-store"
         assert downloaded.headers["content-disposition"] == f'attachment; filename="SF10-{receipt["ticket"]}.pdf"'
         assert downloaded.content == client.get(f"{request_path}/pdf", headers=registrar).content
+        audited = client.get(audit_pdf_path, headers=registrar)
+        assert audited.status_code == 200 and audited.content == downloaded.content
+        assert audited.headers["cache-control"] == "no-store"
         assert PdfReader(BytesIO(downloaded.content)).pages[0].extract_text() == text
 
     # Older release records have an audit event but no saved PDF or code.
@@ -220,6 +232,8 @@ def test_authenticated_workflow_from_masterlist_to_sf10_release(client, monkeypa
         db.commit()
     assert client.get(delivery_path, headers=registrar).json() is None
     assert not post(client, "public/requests/status", {}, ticket=receipt["ticket"])["pdf_available"]
+    assert client.get("release-audit", headers=registrar).json()[0]["pdf_available"] is False
+    assert client.get(audit_pdf_path, headers=registrar).status_code == 404
     published = client.post(delivery_path, headers=registrar)
     assert published.status_code == 200 and published.json()["access_code"] != code
     assert post(client, "public/requests/status", {}, ticket=receipt["ticket"])["pdf_available"]
@@ -236,11 +250,87 @@ def test_authenticated_workflow_from_masterlist_to_sf10_release(client, monkeypa
     refused = post(client, "public/requests/status", {}, ticket=unmatched["ticket"])
     assert refused["status"] == "Ready for Release" and not refused["pdf_available"]
     assert client.get("release-audit?limit=1", headers=registrar).json() == [{
-        field: released[field] for field in ("id", "released_at", "releasing_staff", "recipient")
+        **{field: released[field] for field in ("id", "ticket", "released_at", "releasing_staff", "recipient")},
+        "recipient_contact": "records@example.com", "pdf_available": True,
     }]
     assert client.get("release-audit?offset=1", headers=registrar).json() == []
     assert client.post("auth/logout", headers=registrar).status_code == 204
     assert client.get("auth/me", headers=registrar).status_code == 401
+
+
+def test_release_requires_locked_grades_for_the_requested_school_year(client):
+    registrar = signed_in(client, REGISTRAR)
+    lrn = "012345678901"
+    previous_year = post(client, "years", registrar, name="2025-2026")
+    current_year = post(client, "years", registrar, name="2026-2027", active=True)
+    previous_section = post(client, "sections", registrar, year_id=previous_year["id"], name="Demo", grade_level=7)
+    current_section = post(client, "sections", registrar, year_id=current_year["id"], name="Demo", grade_level=8)
+    with Session(main.engine) as db:
+        db.add(academic.Student(lrn=lrn, full_name="Demo Learner"))
+        db.flush()
+        db.add(academic.Enrollment(lrn=lrn, year_id=previous_year["id"], section_id=previous_section["id"], locked=True))
+        db.commit()
+    request = post(
+        client, "requests", registrar, lrn=lrn, full_name="Demo Learner", last_school_year=current_year["name"],
+        purpose="Transfer record", receiving_school="Another School", source="Walk-in",
+    )
+    path = f"requests/{request['id']}"
+    readiness = f"{path}/release-readiness"
+    assert client.get(readiness).status_code == 401
+    assert client.get(readiness, headers=registrar).status_code == 409
+    for status in ("Processing", "Ready for Release"):
+        assert client.patch(path, headers=registrar, json={"status": status}).status_code == 200
+
+    payload = {"status": "Released", "recipient": "Receiving Registrar", "recipient_contact": "+63 917 123 4567"}
+
+    def assert_blocked(enrollment_id):
+        check = client.get(readiness, headers=registrar)
+        attempt = client.patch(path, headers=registrar, json=payload)
+        assert check.status_code == attempt.status_code == 409
+        assert check.json() == attempt.json()
+        assert check.json()["detail"]["code"] == "sf10_request_grades_not_locked"
+        assert check.json()["detail"]["enrollment_id"] == enrollment_id
+        assert current_year["name"] in check.json()["detail"]["message"]
+
+    assert client.get(f"{path}/pdf", headers=registrar).status_code == 200
+    assert_blocked(None)
+    with Session(main.engine) as db:
+        current = academic.Enrollment(lrn=lrn, year_id=current_year["id"], section_id=current_section["id"])
+        db.add(current)
+        db.flush()
+        enrollment_id = current.id
+        db.commit()
+    assert_blocked(enrollment_id)
+    assert client.get(f"{path}/delivery", headers=registrar).json() is None
+    status = post(client, "public/requests/status", {}, ticket=request["ticket"])
+    assert status["status"] == "Ready for Release" and not status["pdf_available"]
+    assert client.get("release-audit", headers=registrar).json() == []
+
+    post(client, f"enrollments/{enrollment_id}/lock", registrar, finals=[{"subject": "Science", "grade": 89}])
+    assert client.get(readiness, headers=registrar).status_code == 204
+    released = client.patch(path, headers=registrar, json=payload)
+    assert released.status_code == 200 and released.json()["status"] == "Released"
+    assert client.get("release-audit", headers=registrar).json()[0]["recipient_contact"] == payload["recipient_contact"]
+
+
+def test_recipient_contact_column_upgrade_preserves_older_releases(client):
+    with main.engine.begin() as connection:
+        connection.exec_driver_sql("ALTER TABLE release_requests DROP COLUMN recipient_contact")
+        connection.exec_driver_sql(
+            "INSERT INTO release_requests "
+            "(ticket, lrn, full_name, level_requested, last_school_year, purpose, receiving_school, source, status, "
+            "created_at, released_at, recipient) VALUES "
+            "('OLD-12345', '012345678901', 'Demo Learner', 'JHS', '2025-2026', 'Transfer record', "
+            "'Another School', 'Walk-in', 'Released', '2026-03-01 00:00:00', '2026-03-01 00:00:00', 'School Office')"
+        )
+    for _ in range(2):
+        ensure_columns(main.engine, releases.ReleaseRequest.__table__, ("recipient_contact",))
+    assert "recipient_contact" in {column["name"] for column in inspect(main.engine).get_columns("release_requests")}
+    registrar = signed_in(client, REGISTRAR)
+    audit = client.get("release-audit", headers=registrar).json()
+    assert len(audit) == 1
+    assert audit[0]["recipient"] == "School Office" and audit[0]["recipient_contact"] is None
+    assert audit[0]["pdf_available"] is False
 
 
 def test_invalid_intake_never_echoes_submitted_values(client):

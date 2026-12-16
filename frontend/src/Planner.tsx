@@ -35,6 +35,7 @@ type Occurrence =
   | { kind: 'task'; day: string; item: Task }
 type ClassOccurrence = Extract<Occurrence, { kind: 'schedule' }>
 type TimedOccurrence = Exclude<Occurrence, { kind: 'task' }>
+type CalendarSelection = { kind: 'occurrence'; key: string } | { kind: 'task'; item: Task }
 type Overview = { upcoming: TimedOccurrence[]; tasks: Task[] }
 type EditorState =
   | { kind: Kind; day: string; item?: undefined; initialStatus?: TaskStatus }
@@ -202,7 +203,7 @@ function CalendarItem({ occurrence, onOpen, active, compact = false }: {
       title={task ? undefined : [occurrence.item.title, className, detail].filter(Boolean).join(' · ')}
       aria-label={`View ${occurrence.item.title}, ${[className, detail, shortDate(occurrence.day)].filter(Boolean).join(', ')}`}
       aria-describedby={descriptionId}
-      aria-haspopup={occurrence.kind !== 'event' ? 'dialog' : undefined} aria-expanded={occurrence.kind === 'event' ? active : undefined}
+      aria-expanded={active}
       onClick={event => onOpen(occurrence, event.currentTarget)}>
       {!task && <span className="calendar-tile-label">{className || 'Event'}</span>}
       <strong>{occurrence.item.title}</strong>
@@ -299,8 +300,8 @@ function WeekCalendar({ week, clock, selectedDay, occurrences, activeKey, direct
   )
 }
 
-function TaskList({ tasks, today, pending, onOpen, onToggle }: {
-  tasks: Task[]; today: string; pending: number | null; onOpen: (task: Task) => void
+function TaskList({ tasks, today, pending, activeTaskId, onOpen, onToggle }: {
+  tasks: Task[]; today: string; pending: number | null; activeTaskId?: number; onOpen: (task: Task) => void
   onToggle: (task: Task) => void
 }) {
   if (!tasks.length) return <div className="empty-state" role="status"><p>No tasks to show.</p></div>
@@ -312,7 +313,7 @@ function TaskList({ tasks, today, pending, onOpen, onToggle }: {
             aria-label={`Complete ${task.title}`} disabled={pending !== null} onClick={() => onToggle(task)}>
             {task.completed && <Check size={14} />}
           </button>
-          <button type="button" className="planner-task-text" aria-haspopup="dialog" onClick={() => onOpen(task)}>
+          <button type="button" className="planner-task-text" aria-expanded={task.id === activeTaskId} onClick={() => onOpen(task)}>
             <strong>{task.title}</strong>
             <span data-overdue={!task.completed && !!task.due_date && task.due_date < today}>
               {task.due_date ? `Due ${shortDate(task.due_date)}` : 'No deadline'}
@@ -511,11 +512,13 @@ function ScheduleList({ today, revision, onClose, onAdd, onEdit }: {
   )
 }
 
-function ClassDetails({ occurrence, onClose, onEdit }: { occurrence: ClassOccurrence; onClose: () => void; onEdit: () => void }) {
+function ClassDetails({ occurrence, onClose, onEdit, modal }: {
+  occurrence: ClassOccurrence; onClose: () => void; onEdit: () => void; modal?: boolean
+}) {
   const { item, day } = occurrence
   return <CalendarDetails title={item.title} subtitle={detailDateFormat.format(asDate(day))}
     classDetails={`${item.class_name} · ${occurrenceTime(occurrence)}`} description={item.notes}
-    path={`/planner/lessons/schedule/${item.id}?day=${day}`} onClose={onClose} onEdit={onEdit} />
+    path={`/planner/lessons/schedule/${item.id}?day=${day}`} onClose={onClose} onEdit={onEdit} modal={modal} />
 }
 
 export function Planner({ view = 'calendar' }: { view?: 'calendar' | 'tasks' }) {
@@ -526,9 +529,8 @@ export function Planner({ view = 'calendar' }: { view?: 'calendar' | 'tasks' }) 
   const [scheduleOpen, setScheduleOpen] = useState(false)
   const [pendingTask, setPendingTask] = useState<number | null>(null)
   const [taskError, setTaskError] = useState('')
-  const [activeKey, setActiveKey] = useState<string>()
-  const [taskDetails, setTaskDetails] = useState<Task>()
-  const detailTrigger = useRef<HTMLButtonElement>(null)
+  const [selection, setSelection] = useState<CalendarSelection>()
+  const detailTrigger = useRef<HTMLElement>(null)
   const datePicker = useRef<HTMLButtonElement>(null)
   const agenda = useRef<HTMLDetailsElement>(null)
   const { calendar, selectedDay, displayedDay, week, direction, selectDay } = useCalendarWeek(today, revision, view === 'calendar')
@@ -536,8 +538,13 @@ export function Planner({ view = 'calendar' }: { view?: 'calendar' | 'tasks' }) 
   const allTasks = tasks.data ?? []
   const openTasks = allTasks.filter(task => !task.completed)
   const occurrences = calendar.latest?.data ?? []
-  const active = occurrences.find(occurrence => occurrenceKey(occurrence) === activeKey)
-  const activeTask = allTasks.find(task => task.id === taskDetails?.id) ?? taskDetails
+  const selectedOccurrenceKey = selection?.kind === 'occurrence' ? selection.key : undefined
+  const active = occurrences.find(occurrence => occurrenceKey(occurrence) === selectedOccurrenceKey)
+  const selectedTask = selection?.kind === 'task' ? selection.item : undefined
+  const activeTask = allTasks.find(task => task.id === selectedTask?.id) ?? selectedTask
+  const activeKey = activeTask?.due_date
+    ? occurrenceKey({ kind: 'task', item: activeTask, day: activeTask.due_date })
+    : selectedOccurrenceKey
 
   useEffect(() => {
     if (view !== 'calendar') return
@@ -547,28 +554,30 @@ export function Planner({ view = 'calendar' }: { view?: 'calendar' | 'tasks' }) 
 
   function changeDay(day: string | ((day: string) => string)) {
     if (!day) return
-    if (typeof day === 'function' || weekStart(day) !== week[0]) setActiveKey(undefined)
+    if (typeof day === 'function' || weekStart(day) !== week[0]) setSelection(undefined)
     selectDay(day)
   }
 
   function closeDetails() {
-    setActiveKey(undefined)
+    setSelection(undefined)
     if (detailTrigger.current?.isConnected) detailTrigger.current.focus({ preventScroll: true })
     else datePicker.current?.focus({ preventScroll: true })
   }
 
   function openOccurrence(occurrence: Occurrence, trigger: HTMLButtonElement) {
+    changeDay(occurrence.day)
     if (occurrence.kind === 'task') {
-      openTask(occurrence.item)
+      openTask(occurrence.item, trigger)
       return
     }
     detailTrigger.current = trigger
-    changeDay(occurrence.day)
-    setActiveKey(occurrenceKey(occurrence))
+    setSelection({ kind: 'occurrence', key: occurrenceKey(occurrence) })
   }
 
-  function openTask(task: Task) {
-    setTaskDetails(task)
+  function openTask(task: Task, trigger?: HTMLButtonElement) {
+    detailTrigger.current = trigger ?? agenda.current?.querySelector('summary') ?? null
+    if (agenda.current) agenda.current.open = false
+    setSelection({ kind: 'task', item: task })
     setTaskError('')
   }
 
@@ -614,7 +623,7 @@ export function Planner({ view = 'calendar' }: { view?: 'calendar' | 'tasks' }) 
       {taskError && <p className="planner-error" role="alert">{taskError}</p>}
       {tasks.loading && !tasks.data && <div className="empty-state" role="status"><p>Loading tasks…</p></div>}
       {tasks.data && <TaskList tasks={openTasks.slice(0, 4)} today={today} pending={tasks.loading ? -1 : pendingTask}
-        onOpen={openTask}
+        activeTaskId={activeTask?.id} onOpen={openTask}
         onToggle={task => void changeTask(task, 'completion', { completed: !task.completed })} />}
     </section>
   )
@@ -633,7 +642,7 @@ export function Planner({ view = 'calendar' }: { view?: 'calendar' | 'tasks' }) 
         </div>
       </header>
       {view === 'calendar' ? (
-        <div className="calendar-workspace" data-entry-open={active?.kind === 'event'}>
+        <div className="calendar-workspace" data-entry-open={Boolean(activeTask || active)}>
           <section className="planner-panel planner-week" aria-label="Calendar week">
             <header className="planner-week-header">
               <div><h3>{shortDate(week[0])} – {shortDate(week[6])}, {week[6].slice(0, 4)}</h3>
@@ -662,6 +671,21 @@ export function Planner({ view = 'calendar' }: { view?: 'calendar' | 'tasks' }) 
             subtitle={`${detailDateFormat.format(asDate(active.day))} · ${occurrenceTime(active)}`}
             path={`/planner/lessons/event/${active.item.id}`}
             onClose={closeDetails} onEdit={() => showEditor(active)} />}
+          {active?.kind === 'schedule' && <ClassDetails key={occurrenceKey(active)} occurrence={active} onClose={closeDetails} onEdit={() => {
+            closeDetails()
+            showEditor(active)
+          }} />}
+          {activeTask && <CalendarDetails key={`task-${activeTask.id}`} title={activeTask.title}
+            subtitle={activeTask.due_date ? `Due ${detailDateFormat.format(asDate(activeTask.due_date))}` : 'No deadline'}
+            description={activeTask.notes} path={`/planner/lessons/task/${activeTask.id}`} onClose={closeDetails}
+            onEdit={() => {
+              closeDetails()
+              showEditor({ kind: 'task', day: activeTask.due_date ?? displayedDay, item: activeTask })
+            }} complete={{
+              done: activeTask.completed, busy: pendingTask !== null || tasks.loading,
+              status: taskStatus(activeTask), error: taskError,
+              toggle: () => void changeTask(activeTask, 'completion', { completed: !activeTask.completed }),
+            }} />}
         </div>
       ) : <>
         {tasks.error && <LoadError error={tasks.error} retry={tasks.retry} />}
@@ -675,21 +699,6 @@ export function Planner({ view = 'calendar' }: { view?: 'calendar' | 'tasks' }) 
       </>}
       {scheduleOpen && <ScheduleList today={today} revision={revision} onClose={() => setScheduleOpen(false)}
         onAdd={() => openScheduleEditor()} onEdit={openScheduleEditor} />}
-      {active?.kind === 'schedule' && <ClassDetails key={occurrenceKey(active)} occurrence={active} onClose={closeDetails} onEdit={() => {
-        setActiveKey(undefined)
-        showEditor(active)
-      }} />}
-      {activeTask && <CalendarDetails key={`task-${activeTask.id}`} title={activeTask.title}
-        subtitle={activeTask.due_date ? `Due ${detailDateFormat.format(asDate(activeTask.due_date))}` : 'No deadline'}
-        description={activeTask.notes} path={`/planner/lessons/task/${activeTask.id}`} onClose={() => setTaskDetails(undefined)}
-        onEdit={() => {
-          setTaskDetails(undefined)
-          showEditor({ kind: 'task', day: activeTask.due_date ?? displayedDay, item: activeTask })
-        }} complete={{
-          done: activeTask.completed, busy: pendingTask !== null || tasks.loading,
-          status: taskStatus(activeTask), error: taskError,
-          toggle: () => void changeTask(activeTask, 'completion', { completed: !activeTask.completed }),
-        }} />}
       {editor && <ItemEditor edit={editor} onClose={() => setEditor(null)} onSaved={saved} />}
     </section>
   )
@@ -830,7 +839,7 @@ export function PlannerPreview() {
         setEditor(taskDetails)
         setTaskDetails(undefined)
       }} />}
-      {classDetails && <ClassDetails occurrence={classDetails} onClose={() => setClassDetails(undefined)} onEdit={() => {
+      {classDetails && <ClassDetails modal occurrence={classDetails} onClose={() => setClassDetails(undefined)} onEdit={() => {
         setEditor(classDetails)
         setClassDetails(undefined)
       }} />}

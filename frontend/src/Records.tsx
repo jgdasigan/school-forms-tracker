@@ -1292,8 +1292,9 @@ function PromotionReview({ detail, section, year, years, refresh }: {
   )
 }
 
-export function Sf10ReviewDialog({ enrollmentId, learnerName, onClose, openPdfPreview, onRecordChange }: {
-  enrollmentId?: number; learnerName: string; onClose: () => void; openPdfPreview: () => Promise<void>; onRecordChange?: () => void
+export function Sf10ReviewDialog({ enrollmentId, learnerName, requiredSchoolYear, onClose, openPdfPreview, onRecordChange }: {
+  enrollmentId?: number; learnerName: string; requiredSchoolYear?: string
+  onClose: () => void; openPdfPreview: () => Promise<void>; onRecordChange?: () => void
 }) {
   const [reviewing, setReviewing] = useState(false)
   const [revision, setRevision] = useState(0)
@@ -1328,7 +1329,11 @@ export function Sf10ReviewDialog({ enrollmentId, learnerName, onClose, openPdfPr
         </button>}
       </> : undefined}>
       {!reviewing ?   <p className="rr-help">
-          {enrollmentId != null ? (
+          {requiredSchoolYear ? (
+            enrollmentId != null
+              ? <>Lock <strong>{learnerName}</strong>’s final grades for school year <strong>{requiredSchoolYear}</strong> before releasing the SF10.</>
+              : <>No enrollment was found for school year <strong>{requiredSchoolYear}</strong>. Import the learner’s record for that year before releasing the SF10.</>
+          ) : enrollmentId != null ? (
             <>
               You can’t generate an SF10 for <strong>{learnerName}</strong> until
               at least one school year has locked final grades.

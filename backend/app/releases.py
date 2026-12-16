@@ -1,3 +1,4 @@
+import re
 import secrets
 from datetime import datetime, timezone
 from typing import Annotated, Literal
@@ -46,6 +47,7 @@ class ReleaseRequest(Base):
     released_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     releasing_staff: Mapped[str | None] = mapped_column(String(120))
     recipient: Mapped[str | None] = mapped_column(String(160))
+    recipient_contact: Mapped[str | None] = mapped_column(String(254))
 
 
 class ReleaseEvent(Base):
@@ -104,6 +106,21 @@ class StaffIntake(Intake):
 class StatusUpdate(BaseModel):
     status: Status
     recipient: Text | None = None
+    recipient_contact: Annotated[str, StringConstraints(strip_whitespace=True, max_length=254)] | None = None
+
+    @field_validator("recipient_contact")
+    @classmethod
+    def validate_contact(cls, value: str | None) -> str | None:
+        if not value:
+            return None
+        if "@" in value:
+            try:
+                return validate_email(value, check_deliverability=False).normalized
+            except EmailNotValidError:
+                pass
+        elif re.fullmatch(r"\+?[0-9(). -]+", value) and 7 <= sum(char.isdigit() for char in value) <= 15:
+            return value
+        raise ValueError("Enter a valid phone number or email address.")
 
 
 class Receipt(BaseModel):
@@ -176,9 +193,12 @@ class EventView(BaseModel):
 
 class ReleaseAuditView(BaseModel):
     id: int
+    ticket: str
     released_at: datetime
     releasing_staff: str | None
     recipient: str | None
+    recipient_contact: str | None
+    pdf_available: bool
 
     @field_serializer("released_at")
     def serialize_time(self, value: datetime):
@@ -335,11 +355,32 @@ def release_audit(
     limit: Annotated[int, Query(ge=1, le=100)] = 25,
 ):
     return db.execute(
-        select(ReleaseRequest.id, ReleaseRequest.released_at, ReleaseRequest.releasing_staff, ReleaseRequest.recipient)
+        select(
+            ReleaseRequest.id, ReleaseRequest.ticket, ReleaseRequest.released_at, ReleaseRequest.releasing_staff,
+            ReleaseRequest.recipient, ReleaseRequest.recipient_contact,
+            select(ReleasedDocument.request_id).where(ReleasedDocument.request_id == ReleaseRequest.id)
+            .exists().label("pdf_available"),
+        )
         .where(ReleaseRequest.status == "Released", ReleaseRequest.released_at.is_not(None))
         .order_by(ReleaseRequest.released_at.desc(), ReleaseRequest.id.desc())
         .offset(offset).limit(limit)
     ).mappings().all()
+
+
+@router.get("/release-audit/{request_id}/pdf", response_class=forms.PdfResponse, response_model=None)
+def audit_pdf(
+    request_id: int,
+    db: Annotated[Session, Depends(get_db)],
+    _user: Annotated[User, Depends(require_registrar)],
+):
+    document = db.execute(
+        select(ReleasedDocument.pdf, ReleaseRequest.ticket)
+        .join(ReleaseRequest, ReleaseRequest.id == ReleasedDocument.request_id)
+        .where(ReleaseRequest.id == request_id, ReleaseRequest.status == "Released")
+    ).one_or_none()
+    if document is None:
+        raise HTTPException(404, "No released PDF is available for this request.")
+    return released_pdf(document.pdf, document.ticket)
 
 
 @router.get("/requests/{request_id}/history", response_model=list[EventView])
@@ -378,7 +419,41 @@ def draft_request_pdf(db: Session, entry: ReleaseRequest):
     return forms.sf10_document(db, entry.lrn, review_year=entry.last_school_year)
 
 
+def require_locked_release_grades(db: Session, entry: ReleaseRequest) -> None:
+    enrollment, year = academic.Enrollment, academic.SchoolYear
+    record = db.execute(
+        select(enrollment.id, enrollment.locked)
+        .join(year, year.id == enrollment.year_id)
+        .where(enrollment.lrn == entry.lrn, year.name == entry.last_school_year)
+    ).one_or_none()
+    if record is None or not record.locked:
+        message = (
+            f"No enrollment was found for school year {entry.last_school_year}. Import the learner’s record before releasing."
+            if record is None else f"Lock final grades for school year {entry.last_school_year} before releasing the SF10."
+        )
+        raise HTTPException(409, {
+            "code": "sf10_request_grades_not_locked",
+            "message": message,
+            "enrollment_id": record.id if record is not None else None,
+        })
+
+
+@router.get("/requests/{request_id}/release-readiness", status_code=204)
+def check_release_readiness(
+    request_id: int,
+    db: Annotated[Session, Depends(get_db)],
+    _user: Annotated[User, Depends(require_registrar)],
+) -> None:
+    entry = db.get(ReleaseRequest, request_id)
+    if entry is None:
+        raise HTTPException(404, "Request not found.")
+    if entry.status != "Ready for Release":
+        raise HTTPException(409, "This request is not ready for release. Refresh the queue.")
+    require_locked_release_grades(db, entry)
+
+
 def new_released_document(db: Session, entry: ReleaseRequest) -> ReleasedDocument:
+    require_locked_release_grades(db, entry)
     return ReleasedDocument(
         request_id=entry.id, access_code=secrets.token_urlsafe(16), pdf=bytes(draft_request_pdf(db, entry).body),
     )
@@ -436,7 +511,9 @@ def change_status(
     entry = db.get(ReleaseRequest, request_id)
     if entry is None:
         raise HTTPException(404, "Request not found.")
-    if entry.status == data.status and (data.status != "Released" or entry.recipient == data.recipient):
+    if entry.status == data.status and (
+        data.status != "Released" or (entry.recipient, entry.recipient_contact) == (data.recipient, data.recipient_contact)
+    ):
         return entry
     if data.status not in transitions[entry.status]:
         raise HTTPException(409, f"Cannot move from {entry.status} to {data.status}.")
@@ -446,8 +523,13 @@ def change_status(
     if data.status == "Released":
         if not data.recipient:
             raise HTTPException(422, "Enter the recipient before recording a release.")
+        if not data.recipient_contact:
+            raise HTTPException(422, "Enter the recipient’s phone number or email address before releasing.")
         document = new_released_document(db, entry)
-        values.update(released_at=now, released_by=user.id, releasing_staff=user.name, recipient=data.recipient)
+        values.update(
+            released_at=now, released_by=user.id, releasing_staff=user.name,
+            recipient=data.recipient, recipient_contact=data.recipient_contact,
+        )
     changed = db.execute(
         update(ReleaseRequest)
         .where(ReleaseRequest.id == request_id, ReleaseRequest.status == entry.status)
