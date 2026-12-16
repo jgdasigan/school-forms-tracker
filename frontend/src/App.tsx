@@ -35,6 +35,7 @@ const titles: Record<View, string> = {
   request: 'Request an SF10',
   'request-status': 'Check request status',
 }
+
 const managementLinks = [
   { view: 'setup', icon: School },
   { view: 'records', icon: FolderOpen },
@@ -186,11 +187,11 @@ function Overview({ user, year }: { user: User; year?: Year }) {
   return (
     <>
       <section className="welcome-panel">
-        <div>
+        <div className="welcome-copy">
           <p className="eyebrow"> {date}</p>
           <h2>Welcome, {user.name.split(/\s+/)[0]}<span>.</span></h2>
-          {year ? <div><span className="status-pill">Academic Year {year.name}</span></div>
-            : <p>{user.role === 'registrar' ? 'Create a school year to start organizing sections and student records.' : 'Your assigned classes will appear once the administrator activates a school year.'}</p>}
+          {year ? <p className="welcome-academic-year">Academic year {year.name}</p>
+            : <p className="welcome-empty-copy">{user.role === 'registrar' ? 'Create a school year to start organizing sections and student records.' : 'Your assigned classes will appear once the administrator activates a school year.'}</p>}
           <a className="button primary" href="#/setup">{schoolDataAction} <ArrowRight size={16} aria-hidden="true" /></a>
         </div>
         <div className="welcome-art" aria-hidden="true">
@@ -201,11 +202,11 @@ function Overview({ user, year }: { user: User; year?: Year }) {
           <span className="art-sparkle">✦</span>
         </div>
       </section>
-      <div className="dashboard-stats">
-        <QuickTile icon={<FolderOpen size={21} />} tone="lavender" value="Student Masterlist" description="Browse learner records and class lists" href="#/records" />
-        <QuickTile icon={<FileStack size={21} />} tone="peach" value="Access DepEd Forms" description="Open school forms and reports" href="#/forms" />
-        <QuickTile icon={<CalendarDays size={21} />} tone="mint" value="My week" description="Classes, events, and deadlines" href="#/calendar" />
-      </div>
+      <nav className="dashboard-stats" aria-label="Dashboard shortcuts">
+        <QuickTile icon={<FolderOpen size={19} />} tone="lavender" title="Student masterlist" description="Learner records and class lists" href="#/records" />
+        <QuickTile icon={<FileStack size={19} />} tone="peach" title="Access DepEd forms" description="School forms and reports" href="#/forms" />
+        <QuickTile icon={<CalendarDays size={19} />} tone="mint" title="My week" description="Classes, events, and deadlines" href="#/calendar" />
+      </nav>
       {sectionError && <p className="notice error" role="alert">{sectionError}</p>}
       <div className="dashboard-panels">
         {user.role === 'registrar' ? <Requests dashboard /> : (
@@ -227,10 +228,13 @@ function Overview({ user, year }: { user: User; year?: Year }) {
   )
 }
 
-function QuickTile({ icon, tone, title, value, description, href }: { icon: ReactNode; tone: string; title?: string; value: string; description: string; href: string }) {
+function QuickTile({ icon, tone, title, description, href }: {
+  icon: ReactNode; tone: 'lavender' | 'peach' | 'mint'; title: string; description: string; href: string
+}) {
   return <a className="panel quick-tile" href={href}>
-    <span className={`tile-icon ${tone}`}>{icon}</span><ArrowUpRight className="tile-arrow" size={17} />
-    {title && <span className="quick-title">{title}</span>}<strong>{value}</strong><span className="muted">{description}</span>
+    <span className={`tile-icon ${tone}`} aria-hidden="true">{icon}</span>
+    <span className="quick-tile-copy"><strong>{title}</strong><span className="muted">{description}</span></span>
+    <ArrowUpRight className="tile-arrow" size={15} aria-hidden="true" />
   </a>
 }
 

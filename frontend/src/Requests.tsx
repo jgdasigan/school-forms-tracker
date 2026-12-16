@@ -84,7 +84,13 @@ export function ReleaseAudit() {
   }, [page, attempt])
 
   return (
-    <section className="panel request-queue" aria-label="SF10 release audit">
+    <section className="panel request-queue" aria-labelledby="release-audit-title">
+      <header className="panel-heading release-audit-heading">
+        <div>
+          <h2 id="release-audit-title">Reports &amp; Audit</h2>
+          <p>Review completed SF10 releases, check who released and received each record, and open the released PDF when available.</p>
+        </div>
+      </header>
       {!current ? <div className="empty-state" role="status"><p>Loading release log…</p></div>
         : current.error ? <div className="notice error" role="alert">{current.error}
           <button type="button" className="button text" onClick={() => setAttempt(value => value + 1)}>Retry</button>
@@ -1080,12 +1086,12 @@ export function Requests({ dashboard = false, initialQuery = '' }: { dashboard?:
 
   const filtered = Boolean(query || filter)
   const queue = (
-    <section className={dashboard ? 'panel dashboard-activity' : 'panel request-queue'} aria-label={dashboard ? 'Recent SF10 requests' : 'Release queue'}>
-      {dashboard ? <div className="panel-heading">
-        <h2>Recent SF10 requests</h2>
+    <section className={dashboard ? 'panel dashboard-activity' : 'panel request-queue'} aria-label={dashboard ? 'Recent document requests' : 'Release queue'}>
+      {dashboard ? <div className="panel-heading dashboard-requests-heading">
+        <h2>Recent document requests</h2>
         <a className="button text" href="#/releases">View queue <ArrowUpRight size={15} aria-hidden="true" /></a>
       </div> : <div className="panel-heading">
-        <div><h2>Release queue</h2><p>Review and fulfill , walk-in, and letter requests.</p></div>
+        <div><h2>Release queue</h2><p>Review and fulfill online, walk-in, and letter requests.</p></div>
         <button className="button primary" type="button" aria-haspopup="dialog" onClick={() => setAdding(true)}>
           <Plus size={17} /> Log request
         </button>

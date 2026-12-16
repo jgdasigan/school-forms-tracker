@@ -8,11 +8,12 @@ import { ApiError, api, apiBlob, download, staffRoleLabels, type User } from './
 import { FilePreview, FilePreviewModal } from './components/FilePreviewModal'
 import { LearnerMatchIndicator } from './components/LearnerMatchIndicator'
 import { Modal } from './components/Modal'
-import { Dropdown } from './components/Pickers'
+import { Dropdown, SearchableDropdown } from './components/Pickers'
 import { sf10ReviewTarget } from './sf10Review'
 import './records.css'
 
-type View = 'records' | 'setup' | 'promotion' | 'grades' | 'forms'
+type RosterView = 'records' | 'promotion' | 'grades'
+type View = RosterView | 'setup' | 'forms'
 type Year = { id: number; name: string; active: boolean; start_year: number }
 type Section = { id: number; year_id: number; grade_level: number; name: string; adviser_id?: number | null }
 type Student = { id: number; lrn: string; full_name: string; status: string; locked: boolean; start_term: number }
@@ -47,14 +48,21 @@ type FormType = 'sf9' | 'sf10'
 const sectionChoices = (sections: Section[]) => sections.map(({ id, grade_level, name }) => ({ value: id, label: `Grade ${grade_level} – ${name}` }))
 const workbookSectionChoice = { value: 'workbook', label: 'From workbook' }
 
-function SectionPicker({ sections, value, onChange, loading = false, includeWorkbook = false }: {
-  sections: Section[]; value?: string | number; onChange: (value: string) => void; loading?: boolean; includeWorkbook?: boolean
+function SectionPicker({ sections, value, onChange, loading = false, includeWorkbook = false, searchable = false }: {
+  sections: Section[]; value?: string | number; onChange: (value: string) => void
+  loading?: boolean; includeWorkbook?: boolean; searchable?: boolean
 }) {
   const choices = sectionChoices(sections)
-  return <Dropdown className="rr-section-picker" label={<><UsersRound size={16} aria-hidden="true" /> Grade level &amp; section</>}
-    value={value ?? ''} disabled={!sections.length} onChange={onChange} animateSelection
-    placeholder={loading ? 'Loading sections…' : 'No sections available'}
-    options={includeWorkbook ? [...choices, workbookSectionChoice] : choices} />
+  const props = {
+    className: 'rr-section-picker',
+    label: <><UsersRound size={16} aria-hidden="true" /> Grade level &amp; section</>,
+    value: value ?? '',
+    onChange,
+    disabled: !sections.length,
+    placeholder: loading ? 'Loading sections…' : sections.length ? 'Search grade or section' : 'No sections available',
+    options: includeWorkbook ? [...choices, workbookSectionChoice] : choices,
+  }
+  return searchable ? <SearchableDropdown {...props} /> : <Dropdown {...props} animateSelection />
 }
 
 const terms = [1, 2, 3]
@@ -397,6 +405,33 @@ function MasterlistActions({ section, workbookYear, onSection, onWorkbookContent
   )
 }
 
+const rosterHeadings = {
+  records: {
+    title: 'Student Masterlist',
+    description: 'Choose a school year and class to browse the masterlist and open individual learner records.',
+  },
+  promotion: {
+    title: 'Promotion & Sectioning',
+    description: 'Review final grades and attendance, then confirm promotion decisions and assign learners to their next sections.',
+  },
+  grades: {
+    title: 'Grade Management',
+    description: 'Choose a class and term to enter or import grades and review learner attendance.',
+  },
+} satisfies Record<RosterView, { title: string; description: string }>
+
+function RosterHeading({ view }: { view: RosterView }) {
+  const { title, description } = rosterHeadings[view]
+  return <header className="panel-heading"><div><h2>{title}</h2><p>{description}</p></div></header>
+}
+
+function LearnerTablePanel({ view, children }: { view: RosterView; children: ReactNode }) {
+  return <section className="panel rr-panel" aria-label="Learners">
+    {view !== 'grades' && <RosterHeading view={view} />}
+    {children}
+  </section>
+}
+
 function GradeWorkspace({ section, filters, refresh, children }: {
   section?: Section; filters: ReactNode; refresh: () => void; children: (term: number) => ReactNode
 }) {
@@ -434,7 +469,8 @@ function GradeWorkspace({ section, filters, refresh, children }: {
 
   return (
     <>
-      <header className="panel rr-selectors rr-grade-selectors">
+      <section className="panel rr-selectors rr-grade-selectors">
+        <RosterHeading view="grades" />
         {filters}
         <Dropdown className="rr-term-picker" label={<><ClipboardList size={16} aria-hidden="true" /> Term</>}
           value={term} disabled={!section || busy} onChange={value => {
@@ -446,7 +482,7 @@ function GradeWorkspace({ section, filters, refresh, children }: {
         <div className="rr-header-tools">
           <UploadButton label="Upload grades and attendance" variant="secondary" busy={!path || busy} onFile={uploadGrades} />
         </div>
-      </header>
+      </section>
       <NoticeBox notice={action.notice} />
       {gradeRetry && gradeRetry.sectionId === section?.id && gradeRetry.term === term && (
         <div><button type="button" className="rr-button rr-button--secondary" disabled={busy}
@@ -1613,7 +1649,7 @@ export function Sf10ReviewDialog({ enrollmentId, learnerName, requiredSchoolYear
 const displayGrade = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 })
 
 function SectionWorkspace({ view, section, year, years, registrar, refresh, revision, roster, paginate, term }: {
-  view: Exclude<View, 'setup' | 'forms'>; section: Section; year: Year; years: Year[]; registrar: boolean; refresh: () => void; revision: number
+  view: RosterView; section: Section; year: Year; years: Year[]; registrar: boolean; refresh: () => void; revision: number
   roster: ReturnType<typeof useRemote<Student[]>>; paginate: boolean; term: number
 }) {
   const [selected, setSelected] = useState<number>()
@@ -1627,11 +1663,11 @@ function SectionWorkspace({ view, section, year, years, registrar, refresh, revi
   }, [selected])
   return (
     <div className={`rr-roster-layout${selected != null ? ' rr-roster-layout--selected' : ''}`}>
-      <Panel title="Learners" hideHeading icon={<UsersRound size={20} aria-hidden="true" />}>
+      <LearnerTablePanel view={view}>
         <RemoteStatus busy={roster.busy && !roster.data} error={roster.error} onRetry={refresh} />
         {roster.data && <StudentList students={roster.data} selected={selected} promotion={promotion} paginate={paginate}
           onSelect={(id) => setSelected(id === selected ? undefined : id)} />}
-      </Panel>
+      </LearnerTablePanel>
       {selected != null && (
         <div className="rr-detail" ref={detailPanel} tabIndex={-1} role="region" aria-label="Selected learner record">
           <RemoteStatus busy={detail.busy && !detail.data} error={detail.error} onRetry={refresh} />
@@ -2280,29 +2316,38 @@ export function Records({ user, view, yearId, onChange }: { user: User; view: Vi
     <Dropdown label={<>{showIcon && <CalendarDays size={16} aria-hidden="true" />}School year</>} value={year.id} animateSelection
       disabled={disabled}
       onChange={value => { setYearOverride({ external: yearId, id: Number(value) }); setSectionId(undefined) }}
-      options={years.map(entry => ({ value: entry.id, label: `${entry.name}${entry.active ? ' · Active' : ''}` }))} />
+      options={years.map(entry => ({ value: entry.id, label: entry.name }))} />
   )
-  const sectionPicker = <SectionPicker sections={sections} value={section?.id} loading={sectionResponse.busy}
-    onChange={value => setSectionId(Number(value))} />
+  const sectionPickerProps = {
+    sections, value: section?.id, loading: sectionResponse.busy, onChange: (value: string) => setSectionId(Number(value)),
+  }
+  const sectionPicker = <SectionPicker {...sectionPickerProps} searchable />
   const yearLoading = schoolYears.busy && !schoolYears.data
   const sectionLoading = sectionResponse.busy && !sectionResponse.data
   const yearStatus = (yearLoading || schoolYears.error)
     ? <RemoteStatus busy={yearLoading} error={schoolYears.error} onRetry={retry} /> : null
   const sectionStatus = (sectionLoading || sectionResponse.error)
     ? <RemoteStatus busy={sectionLoading} error={sectionResponse.error} onRetry={retry} /> : null
-  const setupData = { years, year, sections, section, yearPicker, yearStatus, sectionPicker, sectionStatus, revision, onSection: setSectionId, refresh }
-  function sectionContent(term = 1) {
+  const setupData = { years, year, sections, section, yearPicker, yearStatus, sectionPicker: <SectionPicker {...sectionPickerProps} />,
+    sectionStatus, revision, onSection: setSectionId, refresh }
+  function sectionContent(rosterView: RosterView, term = 1) {
     const loading = sectionLoading || (roster.busy && !roster.data)
+    const pending = <p className="rr-loading" role="status">{sectionLoading ? 'Loading sections…' : 'Loading learners…'}</p>
+    const empty = !schoolYears.busy && !schoolYears.error && !sectionResponse.busy && !sectionResponse.error &&
+      <Empty title={year ? 'No sections available' : 'No school years yet'} standalone={rosterView === 'grades'}>
+        {registrar ? 'Add a school year and its sections in School Year & Class Setup.' : 'Contact the administrator to check your section assignment.'}
+      </Empty>
     return <div className="rr-section-content">
-      {loading ? <div className="panel rr-section-pending">
-        <p className="rr-loading" role="status">{sectionLoading ? 'Loading sections…' : 'Loading learners…'}</p>
+      {loading && rosterView === 'grades' ? <div className="panel rr-section-pending">
+        {pending}
       </div> : <div className="rr-section-result" key={`${year?.id ?? ''}:${section?.id ?? ''}`}>
-        {sectionStatus}
-        {view !== 'setup' && view !== 'forms' && year && section
-          ? <SectionWorkspace view={view} section={section} year={year} years={years} registrar={registrar}
+        {!loading && sectionStatus}
+        {!loading && year && section
+          ? <SectionWorkspace view={rosterView} section={section} year={year} years={years} registrar={registrar}
             refresh={refresh} revision={revision} roster={roster} paginate={paginate} term={term} />
-          : !schoolYears.busy && !schoolYears.error && !sectionResponse.busy && !sectionResponse.error &&
-            <Empty title={year ? 'No sections available' : 'No school years yet'} standalone>{registrar ? 'Add a school year and its sections in School Year & Class Setup.' : 'Contact the administrator to check your section assignment.'}</Empty>}
+          : rosterView === 'grades' ? empty : <div className="rr-roster-layout">
+            <LearnerTablePanel view={rosterView}>{loading ? pending : empty}</LearnerTablePanel>
+          </div>}
       </div>}
     </div>
   }
@@ -2318,10 +2363,11 @@ export function Records({ user, view, yearId, onChange }: { user: User; view: Vi
         ) : view === 'grades' && year ? (
           <GradeWorkspace section={section} refresh={refresh}
             filters={<>{yearPicker()}{sectionPicker}</>}>
-            {sectionContent}
+            {term => sectionContent('grades', term)}
           </GradeWorkspace>
         ) : <>
-          {(year || showMasterlistUpload) && <header className="panel rr-selectors">
+          {(year || showMasterlistUpload || view === 'grades') && <section className="panel rr-selectors">
+            {view === 'grades' && <RosterHeading view={view} />}
             {year && <>{yearPicker()}{sectionPicker}</>}
             {(showMasterlistUpload || (paginate && year)) && <div className="rr-header-tools">
               {showMasterlistUpload && <button type="button" className="rr-button rr-button--secondary"
@@ -2333,9 +2379,9 @@ export function Records({ user, view, yearId, onChange }: { user: User; view: Vi
                 <UsersRound size={15} aria-hidden="true" /> {studentCount ?? '—'} {studentCount === 1 ? 'student' : 'students'}
               </span>}
             </div>}
-          </header>}
+          </section>}
           {showMasterlistUpload && headerDialogOpen && <SetupDialog tile={masterlistTile} registrar={registrar} onClose={() => setHeaderDialogOpen(false)} {...setupData} />}
-          {sectionContent()}
+          {sectionContent(view)}
         </>}
       </>}
     </div>

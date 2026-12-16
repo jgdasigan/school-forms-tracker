@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 import { Check, ChevronDown } from 'lucide-react'
-import { Button, FieldError, Label, ListBox, ListBoxItem, Popover, Select, SelectValue } from 'react-aria-components'
+import { useFilter } from 'react-aria'
+import { Button, ComboBox, FieldError, Group, Input, Label, ListBox, ListBoxItem, Popover, Select, SelectValue } from 'react-aria-components'
 import './pickers.css'
 
 export type Choice = { value: string | number; label: string }
@@ -36,6 +37,35 @@ export function Dropdown({
   )
 }
 
+export function SearchableDropdown({
+  label, 'aria-label': ariaLabel, className = '', options, value, onChange,
+  disabled, placeholder = 'Search options',
+}: Pick<PickerFieldProps, 'label' | 'aria-label' | 'className' | 'disabled'> & {
+  options: readonly Choice[]
+  value?: string | number
+  onChange: (value: string) => void
+  placeholder?: string
+}) {
+  const { contains } = useFilter({ sensitivity: 'base' })
+  return (
+    <ComboBox aria-label={ariaLabel} className={`picker-field ${className}`} isDisabled={disabled}
+      defaultItems={toPickerItems(options)} value={value == null ? null : String(value)}
+      defaultFilter={(text, input) => input.trim().split(/[\s–—-]+/).every(part => contains(text, part))}
+      allowsEmptyCollection onChange={key => { if (key != null) onChange(String(key)) }}>
+      {label && <Label className="picker-label">{label}</Label>}
+      <Group className="picker-control picker-search-control">
+        <Input className="picker-search-input" placeholder={placeholder} onFocus={event => event.currentTarget.select()} />
+        <Button className="picker-search-trigger"><ChevronDown size={16} aria-hidden="true" /></Button>
+      </Group>
+      <Popover className="picker-popover picker-options" placement="bottom start">
+        <ListBox className="picker-list" renderEmptyState={() => <div className="picker-menu-hint">No matching options</div>}>
+          {renderPickerOption}
+        </ListBox>
+      </Popover>
+    </ComboBox>
+  )
+}
+
 export function MultiDropdown({ label, name, options, defaultValue, required, disabled, placeholder = 'Select one or more' }: {
   label: string; name: string; options: readonly Choice[]; defaultValue: readonly (string | number)[];
   required?: boolean; disabled?: boolean; placeholder?: string
@@ -46,6 +76,16 @@ export function MultiDropdown({ label, name, options, defaultValue, required, di
       <DropdownContent label={label} options={options} />
     </Select>
   )
+}
+
+function toPickerItems(options: readonly Choice[]) {
+  return options.map(option => ({ ...option, id: String(option.value) }))
+}
+
+function renderPickerOption(option: Choice) {
+  return <ListBoxItem className="picker-option" textValue={option.label}>
+    {({ isSelected }) => <><span>{option.label}</span>{isSelected && <Check size={15} aria-hidden="true" />}</>}
+  </ListBoxItem>
 }
 
 function DropdownContent({ label, options, animateSelection = false }: {
@@ -62,10 +102,8 @@ function DropdownContent({ label, options, animateSelection = false }: {
         <ChevronDown size={16} aria-hidden="true" />
       </Button>
       <Popover className="picker-popover picker-options" placement="bottom start">
-        <ListBox className="picker-list" items={options.map(option => ({ ...option, id: String(option.value) }))}>
-          {option => <ListBoxItem className="picker-option" textValue={option.label}>
-            {({ isSelected }) => <><span>{option.label}</span>{isSelected && <Check size={15} aria-hidden="true" />}</>}
-          </ListBoxItem>}
+        <ListBox className="picker-list" items={toPickerItems(options)}>
+          {renderPickerOption}
         </ListBox>
       </Popover>
       <FieldError className="picker-error" />

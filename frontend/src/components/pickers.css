@@ -30,8 +30,33 @@
 @media (prefers-reduced-motion: no-preference) {
   .picker-selection-change { animation: rapid-fade-in var(--motion-quick) ease-out backwards; }
 }
-.picker-select-button > svg { color: var(--accent); }
-.picker-field[data-open] .picker-select-button > svg { rotate: 180deg; }
+.picker-select-button > svg, .picker-search-trigger > svg { color: var(--accent); }
+.picker-field[data-open] :is(.picker-select-button, .picker-search-trigger) > svg { rotate: 180deg; }
+.picker-search-control { padding-block: 0; padding-inline-end: .3rem; }
+.picker-search-control .picker-search-input {
+  min-height: 0;
+  padding: .38rem 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-overflow: ellipsis;
+}
+.picker-search-trigger {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+:root:not([data-pointer-focus]) .picker-search-control:has(.picker-search-input:focus-visible) {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
 .picker-control:focus-within, .picker-field[data-open] .picker-control {
   border-color: var(--focus-border);
 }
@@ -156,7 +181,7 @@
 
 @media (prefers-reduced-motion: no-preference) {
   .picker-popover[data-entering] { animation: picker-enter var(--motion-quick) var(--motion-ease) backwards; }
-  .picker-select-button > svg { transition: rotate var(--motion-quick); }
+  :is(.picker-select-button, .picker-search-trigger) > svg { transition: rotate var(--motion-quick); }
 }
 
 @keyframes picker-enter { from { opacity: 0; translate: 0 3px; } }

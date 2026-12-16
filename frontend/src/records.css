@@ -83,6 +83,8 @@
   padding: 14px 18px;
 }
 
+.rr-selectors > .panel-heading { flex: 0 0 100%; }
+
 .rr-selectors > .picker-field {
   align-items: center;
   flex: 1 1 16rem;
