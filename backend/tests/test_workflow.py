@@ -10,7 +10,7 @@ from reportlab.pdfgen import canvas
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
-from app import auth, forms, main
+from app import auth, forms, main, release_mail, releases
 from app.db import get_db
 
 PASSWORD = "Only-for-RAPID-test-2026"
@@ -82,7 +82,7 @@ def test_adviser_creation_can_assign_an_unassigned_section(client):
     assert client.get("sections", headers=registrar).json()[0]["adviser_id"] == account["id"]
 
 
-def test_authenticated_workflow_from_masterlist_to_sf10_release(client):
+def test_authenticated_workflow_from_masterlist_to_sf10_release(client, monkeypatch):
     registrar = signed_in(client, REGISTRAR)
     adviser_id = post(
         client, "staff", registrar, email=ADVISER, password=PASSWORD, name="Test Adviser", role="adviser",
@@ -114,14 +114,31 @@ def test_authenticated_workflow_from_masterlist_to_sf10_release(client):
     }
     receipt = post(client, "public/requests", {}, **intake)
     assert set(receipt) == {"ticket", "status"}
+    prefix, suffix = receipt["ticket"].split("-")
+    assert (len(prefix), len(suffix)) == (3, 5)
+    assert prefix != "RPD" and set(prefix + suffix) <= set(releases.REFERENCE_ALPHABET)
+    lookup = client.post("public/requests/status", json={"ticket": f" {receipt['ticket'].lower()} "})
+    assert lookup.status_code == 200
+    assert lookup.headers["cache-control"] == "no-store"
+    unknown = client.post("public/requests/status", json={"ticket": "RPD-00000000000000"})
+    assert unknown.status_code == 404 and "RPD-00000000000000" not in unknown.text
     assert client.get("requests").status_code == 401
     assert client.get("requests", headers=adviser).status_code == 403
     assert client.get("release-audit").status_code == 401
     assert client.get("release-audit", headers=adviser).status_code == 403
     assert client.get("release-audit", headers=registrar).json() == []
     item = client.get("requests?status=Pending&q=Demo", headers=registrar).json()[0]
+    assert lookup.json() == {
+        **receipt, "created_at": item["created_at"], "released_at": None,
+        "lrn_last_four": "8901", "masked_student_name": "D••• L•••",
+        "last_updated_at": item["created_at"], "pdf_available": False,
+    }
     request_path = f"requests/{item['id']}"
     assert client.get(f"{request_path}/pdf", headers=adviser).status_code == 403
+    delivery_path = f"{request_path}/delivery"
+    assert client.get(delivery_path, headers=adviser).status_code == 403
+    assert client.post(delivery_path, headers=registrar).status_code == 409
+    assert client.post("public/requests/pdf", json={"ticket": receipt["ticket"], "access_code": "wrong"}).status_code == 404
     for path in (f"{request_path}/pdf", f"forms/sf10/{lrn}"):
         unavailable = client.get(path, headers=registrar)
         assert unavailable.status_code == 404
@@ -172,12 +189,52 @@ def test_authenticated_workflow_from_masterlist_to_sf10_release(client):
     assert released["releasing_staff"] == "School Registrar" and released["released_at"].endswith("+00:00")
     assert released["recipient"] == payload["recipient"]
     assert client.patch(request_path, headers=registrar, json=payload).status_code == 200
+    assert post(client, "public/requests/status", {}, ticket=receipt["ticket"]) == {
+        **{key: released[key] for key in ("ticket", "status", "created_at", "released_at")},
+        "lrn_last_four": "8901", "masked_student_name": "D••• L•••",
+        "last_updated_at": released["released_at"], "pdf_available": True,
+    }
+    assert client.get(delivery_path).status_code == 401
+    assert client.post(delivery_path, headers=adviser).status_code == 403
+    assert client.post("public/requests/pdf", json={"ticket": receipt["ticket"]}).status_code == 422
+    code = client.get(delivery_path, headers=registrar).json()["access_code"]
+    assert client.post(delivery_path, headers=registrar).json() == {"access_code": code}
+    for ticket, candidate in ((receipt["ticket"], "wrong"), (receipt["ticket"], "é"), ("000-00000", code)):
+        denied = client.post("public/requests/pdf", json={"ticket": ticket, "access_code": candidate})
+        assert denied.status_code == 404 and denied.headers["cache-control"] == "no-store"
+    with monkeypatch.context() as patch:
+        def must_use_saved_pdf(*args, **kwargs):
+            pytest.fail("Released downloads must not regenerate an SF10.")
+
+        patch.setattr(forms, "sf10_document", must_use_saved_pdf)
+        downloaded = client.post("public/requests/pdf", json={"ticket": receipt["ticket"].lower(), "access_code": f" {code} "})
+        assert downloaded.status_code == 200 and downloaded.headers["content-type"] == "application/pdf"
+        assert downloaded.headers["cache-control"] == "no-store"
+        assert downloaded.headers["content-disposition"] == f'attachment; filename="SF10-{receipt["ticket"]}.pdf"'
+        assert downloaded.content == client.get(f"{request_path}/pdf", headers=registrar).content
+        assert PdfReader(BytesIO(downloaded.content)).pages[0].extract_text() == text
+
+    # Older release records have an audit event but no saved PDF or code.
+    with Session(main.engine) as db:
+        db.delete(db.get(releases.ReleasedDocument, item["id"]))
+        db.commit()
+    assert client.get(delivery_path, headers=registrar).json() is None
+    assert not post(client, "public/requests/status", {}, ticket=receipt["ticket"])["pdf_available"]
+    published = client.post(delivery_path, headers=registrar)
+    assert published.status_code == 200 and published.json()["access_code"] != code
+    assert post(client, "public/requests/status", {}, ticket=receipt["ticket"])["pdf_available"]
     history = client.get(f"{request_path}/history", headers=registrar).json()
     assert sum(entry["status"] == "Released" for entry in history) == 1
 
     unmatched = post(client, "public/requests", {}, **(intake | {"full_name": "Different Learner"}))
     duplicate = client.get(f"requests?q={unmatched['ticket']}", headers=registrar).json()[0]
-    assert client.get(f"requests/{duplicate['id']}/pdf", headers=registrar).status_code == 409
+    duplicate_path = f"requests/{duplicate['id']}"
+    assert client.get(f"{duplicate_path}/pdf", headers=registrar).status_code == 409
+    for status in ("Processing", "Ready for Release"):
+        assert client.patch(duplicate_path, headers=registrar, json={"status": status}).status_code == 200
+    assert client.patch(duplicate_path, headers=registrar, json=payload).status_code == 409
+    refused = post(client, "public/requests/status", {}, ticket=unmatched["ticket"])
+    assert refused["status"] == "Ready for Release" and not refused["pdf_available"]
     assert client.get("release-audit?limit=1", headers=registrar).json() == [{
         field: released[field] for field in ("id", "released_at", "releasing_staff", "recipient")
     }]
@@ -190,6 +247,119 @@ def test_invalid_intake_never_echoes_submitted_values(client):
     response = client.post("public/requests", json={"lrn": "not-a-public-value"})
     assert response.status_code == 422
     assert "not-a-public-value" not in response.text
+
+
+def test_public_lookup_masks_short_name_parts_and_preserves_initials(client):
+    receipt = post(
+        client, "public/requests", {}, lrn="123456789012", full_name="Éva   J.   Dela-Cruz  李",
+        last_school_year="2026-2027", purpose="Transfer record", receiving_school="Another School",
+    )
+    details = post(client, "public/requests/status", {}, ticket=receipt["ticket"])
+    assert details["masked_student_name"] == "É••• ••• D••• •••"
+    assert "full_name" not in details and "lrn" not in details
+
+
+def test_short_sf10_references_retry_collisions_and_accept_legacy_references(client, monkeypatch):
+    intake = {
+        "lrn": "012345678901", "full_name": "Demo Learner", "last_school_year": "2026-2027",
+        "purpose": "Transfer record", "receiving_school": "Another School",
+    }
+    legacy = "RPD-0A1B2C3D4E5F67"
+    first, second = "A8B-2D3E4", "98A-65B4C"
+    references = iter((legacy, first, first, second))
+    monkeypatch.setattr(releases, "new_reference", lambda: next(references))
+
+    for expected in (legacy, first, second):
+        assert post(client, "public/requests", {}, **intake) == {"status": "Pending", "ticket": expected}
+        details = post(client, "public/requests/status", {}, ticket=expected.lower())
+        assert details["ticket"] == expected and details["status"] == "Pending"
+        assert details["created_at"].endswith("+00:00") and details["released_at"] is None
+        assert details["lrn_last_four"] == "8901"
+
+    registrar = signed_in(client, REGISTRAR)
+    rows = client.get("requests", headers=registrar).json()
+    assert len(rows) == 3 and {item["ticket"] for item in rows} == {legacy, first, second}
+    for row in rows:
+        history = client.get(f"requests/{row['id']}/history", headers=registrar).json()
+        assert [event["status"] for event in history] == ["Pending"]
+
+
+def test_sf10_email_updates_are_optional_and_sent_only_for_saved_changes(client, monkeypatch, caplog):
+    intake = {
+        "lrn": "012345678901", "full_name": "Demo Learner", "last_school_year": "2026-2027",
+        "purpose": "Transfer record", "receiving_school": "Another School",
+    }
+    address = "requester@example.com"
+    monkeypatch.delenv("SMART_SMTP_HOST", raising=False)
+    assert client.get("public/requests/options").json() == {"email_updates": False}
+    unavailable = client.post("public/requests", json={**intake, "email": address})
+    assert unavailable.status_code == 422 and address not in unavailable.text
+    without_email = post(client, "public/requests", {}, **intake, email=" ")
+
+    for key, value in {
+        "HOST": "smtp.example.com", "PORT": "587", "FROM": "records@example.com",
+        "USERNAME": "smtp-user", "PASSWORD": "test-password",
+    }.items():
+        monkeypatch.setenv(f"SMART_SMTP_{key}", value)
+    assert client.get("public/requests/options").json() == {"email_updates": True}
+    invalid = client.post("public/requests", json={**intake, "email": "not-an-email"})
+    assert invalid.status_code == 422 and "not-an-email" not in invalid.text
+
+    messages = []
+    fail = False
+
+    class FakeSmtp:
+        def __init__(self, host, port, *, timeout):
+            assert (host, port, timeout) == ("smtp.example.com", 587, 10)
+            self.secure = False
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            pass
+
+        def starttls(self, *, context):
+            assert context.check_hostname
+            self.secure = True
+
+        def login(self, username, password):
+            assert self.secure and (username, password) == ("smtp-user", "test-password")
+
+        def send_message(self, message):
+            if fail:
+                raise release_mail.smtplib.SMTPRecipientsRefused({address: (550, address)})
+            messages.append(message)
+
+    monkeypatch.setattr(release_mail.smtplib, "SMTP", FakeSmtp)
+    receipt = post(client, "public/requests", {}, **intake, email=" requester@EXAMPLE.COM ")
+    assert set(receipt) == {"ticket", "status"} and messages == []
+
+    registrar = signed_in(client, REGISTRAR)
+    requests = client.get("requests", headers=registrar).json()
+    assert len(requests) == 2 and all("email" not in item for item in requests)
+    paths = {item["ticket"]: f"requests/{item['id']}" for item in requests}
+    for ticket in (without_email["ticket"], receipt["ticket"], receipt["ticket"]):
+        response = client.patch(paths[ticket], headers=registrar, json={"status": "Processing"})
+        assert response.status_code == 200 and "email" not in response.json()
+
+    message, = messages
+    assert message["To"] == address and message["From"] == "records@example.com"
+    body = message.get_content()
+    assert receipt["ticket"] in body and "Status: Processing" in body
+    assert intake["full_name"] not in body and intake["lrn"] not in body
+
+    fail = True
+    response = client.patch(paths[receipt["ticket"]], headers=registrar, json={"status": "On Hold"})
+    assert response.status_code == 200
+    saved = response.json()
+    latest_event = client.get(f'{paths[receipt["ticket"]]}/history', headers=registrar).json()[-1]
+    assert post(client, "public/requests/status", {}, ticket=receipt["ticket"]) == {
+        "ticket": receipt["ticket"], "status": "On Hold", "created_at": saved["created_at"], "released_at": None,
+        "lrn_last_four": "8901", "masked_student_name": "D••• L•••",
+        "last_updated_at": latest_event["created_at"], "pdf_available": False,
+    }
+    assert "SMTPRecipientsRefused" in caplog.text and address not in caplog.text
 
 
 def test_learner_lookup_returns_latest_visible_enrollment_without_profile_details(client):

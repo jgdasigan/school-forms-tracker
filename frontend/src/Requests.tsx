@@ -1,6 +1,6 @@
-import { lazy, Suspense, useEffect, useId, useState, type FormEvent } from 'react'
-import { ArrowLeft, ArrowRight, CheckCircle2, ClipboardList, Eye, FileText, Plus, Search } from 'lucide-react'
-import { api, apiBlob } from './api'
+import { lazy, Suspense, useEffect, useId, useRef, useState, type FormEvent } from 'react'
+import { ArrowLeft, ArrowRight, ArrowUpRight, Check, ClipboardList, Copy, Download, Eye, FileText, Plus, Search } from 'lucide-react'
+import { api, apiBlob, download } from './api'
 import { FilePreviewModal } from './components/FilePreviewModal'
 import { Modal } from './components/Modal'
 import { Dropdown } from './components/Pickers'
@@ -8,22 +8,27 @@ import { sf10ReviewTarget } from './sf10Review'
 
 const Sf10ReviewDialog = lazy(() => import('./Records').then(module => ({ default: module.Sf10ReviewDialog })))
 
-const requestStatuses = ['Pending', 'Processing', 'Ready for Release', 'Released', 'On Hold'] as const
+const releaseStages = ['Pending', 'Processing', 'Ready for Release', 'Released'] as const
+const requestStatuses = [...releaseStages, 'On Hold'] as const
 type Status = typeof requestStatuses[number]
 type Receipt = { ticket: string; status: Status }
-export type RequestItem = Receipt & {
-  id: number; lrn: string; full_name: string; level_requested: string; last_school_year: string
-  purpose: string; receiving_school: string; source: string; created_at: string
-  released_at: string | null; releasing_staff: string | null; recipient: string | null
+type RequestProgress = Receipt & { created_at: string; released_at: string | null }
+type RequestStatusResult = RequestProgress & {
+  lrn_last_four: string; masked_student_name: string; last_updated_at: string; pdf_available: boolean
 }
-type EventItem = { status: Status; created_at: string; staff_name: string | null }
+export type RequestItem = RequestProgress & {
+  id: number; lrn: string; full_name: string; level_requested: string; last_school_year: string
+  purpose: string; receiving_school: string; source: string
+  releasing_staff: string | null; recipient: string | null
+}
+type EventItem = { status: Status; created_at: string }
 type ReleaseEntry = { id: number; released_at: string; releasing_staff: string | null; recipient: string | null }
-const nextStatuses: Record<Status, Status[]> = {
-  Pending: ['Processing', 'On Hold'],
-  Processing: ['Ready for Release', 'On Hold'],
-  'Ready for Release': ['Released', 'On Hold'],
-  Released: [],
-  'On Hold': ['Processing'],
+type ReleaseDelivery = { access_code: string }
+const nextStatus: Partial<Record<Status, Status>> = {
+  Pending: 'Processing',
+  Processing: 'Ready for Release',
+  'Ready for Release': 'Released',
+  'On Hold': 'Processing',
 }
 
 export function StatusPill({ status }: { status: Status }) {
@@ -82,16 +87,309 @@ export function ReleaseAudit() {
   )
 }
 
-export function IntakeForm({ staff = false, onCreated, onSubmittingChange, onReceiptChange, formId }: {
+function useCopyValue(value: string) {
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle')
+
+  async function copyValue() {
+    try {
+      await navigator.clipboard.writeText(value)
+      setCopyState('copied')
+    } catch {
+      setCopyState('failed')
+    }
+  }
+
+  return { copyState, copyValue }
+}
+
+function IntakeReceipt({ ticket, onReset }: { ticket: string; onReset: () => void }) {
+  const heading = useRef<HTMLHeadingElement>(null)
+  const { copyState, copyValue } = useCopyValue(ticket)
+
+  useEffect(() => { heading.current?.focus() }, [])
+
+  return (
+    <div className="receipt">
+      <div className="receipt-header">
+        <div className="receipt-heading">
+          <svg className="receipt-check" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+            strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="10" />
+            <path d="m9 12 2 2 4-4" pathLength="1" />
+          </svg>
+          <h2 ref={heading} tabIndex={-1}>Request received</h2>
+        </div>
+        <p>Save your reference number to check the status of your request.</p>
+      </div>
+      <div className="receipt-reference">
+        <span>Reference number</span>
+        <div className="receipt-reference-value">
+          <strong>{ticket}</strong>
+          <button type="button" className="receipt-copy" aria-label="Copy reference number"
+            title={copyState === 'copied' ? 'Copied' : 'Copy reference number'} onClick={() => void copyValue()}>
+            {copyState === 'copied' ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+          </button>
+        </div>
+      </div>
+      <span className="sr-only" role="status">{copyState === 'copied' ? 'Reference number copied.' : ''}</span>
+      {copyState === 'failed' && <p role="status">Couldn’t copy automatically. You can select and copy the number above.</p>}
+      <button type="button" className="button secondary" onClick={onReset}>Submit another request</button>
+    </div>
+  )
+}
+
+const referencePrefixLength = 3
+
+function makeReferenceLayout(...suffixGroups: number[]) {
+  let length = 0
+  const slots = [referencePrefixLength, ...suffixGroups].map(size => Array.from({ length: size }, () => length++))
+  return { length, slots }
+}
+
+const shortReference = makeReferenceLayout(5)
+const legacyReference = makeReferenceLayout(7, 7)
+
+function referenceLayout(characters: string) {
+  return characters.startsWith('RPD') ? legacyReference : shortReference
+}
+
+function referenceCharacters(value: string) {
+  const characters = value.replace(/[^A-Z0-9]/gi, '').toUpperCase()
+  return characters.slice(0, referenceLayout(characters).length)
+}
+
+function RequestTimeline({ status, history = [] }: { status: Status; history?: EventItem[] }) {
+  const current = releaseStages.findIndex(stage => stage === status)
+  const stageDates = new Map(history.map(event => [event.status, event.created_at]))
+
+  return (
+    <ol className="request-timeline" aria-label="SF10 request progress">
+      {releaseStages.map((stage, index) => {
+        const date = stageDates.get(stage)
+        return (
+          <li key={stage} aria-current={index === current ? 'step' : undefined}
+            data-complete={index < current || undefined} data-received-on-hold={(status === 'On Hold' && index === 0) || undefined}>
+            <span className="request-timeline-marker" aria-hidden="true" />
+            <span>{stage}</span>
+            {date && <time dateTime={date}>{localDate(date)}</time>}
+          </li>
+        )
+      })}
+    </ol>
+  )
+}
+
+function ReleasedSf10Download({ ticket }: { ticket: string }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (busy) return
+    const form = event.currentTarget
+    const accessCode = String(new FormData(form).get('access_code') ?? '').trim()
+    if (!accessCode) {
+      setError('Enter the download code provided by the registrar.')
+      return
+    }
+    setBusy(true)
+    setError('')
+    try {
+      await download('/public/requests/pdf', `SF10-${ticket}.pdf`, {
+        method: 'POST', body: JSON.stringify({ ticket, access_code: accessCode }),
+      })
+      form.reset()
+    } catch (issue) {
+      setError((issue as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return <form className="request-delivery" onSubmit={submit}>
+    <h3 className="request-status-heading">Released SF10</h3>
+    <p>Use the download code provided by the registrar to access your record.</p>
+    <div className="release-download-controls">
+      <input name="access_code" aria-label="Download code" type="password" autoComplete="off" maxLength={64} required disabled={busy} />
+      <button type="submit" className="button secondary" disabled={busy} aria-busy={busy}>
+        <Download size={16} aria-hidden="true" /> {busy ? 'Downloading…' : 'Download SF10 PDF'}
+      </button>
+    </div>
+    {error && <p className="notice error" role="alert">{error}</p>}
+  </form>
+}
+
+export function RequestStatusDialog({ onClose }: { onClose: () => void }) {
+  const [ticket, setTicket] = useState('')
+  const [details, setDetails] = useState<RequestStatusResult>()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [returningToLookup, setReturningToLookup] = useState(false)
+  const [selection, setSelection] = useState({ start: 0, end: 0 })
+  const referenceId = useId()
+  const referenceInput = useRef<HTMLInputElement>(null)
+  const statusHeading = useRef<HTMLSpanElement>(null)
+  const activeLookup = useRef<AbortController | null>(null)
+  const layout = referenceLayout(ticket)
+  const complete = ticket.length === layout.length
+
+  useEffect(() => {
+    const target = details ? statusHeading.current : referenceInput.current
+    target?.focus()
+  }, [details])
+  useEffect(() => () => activeLookup.current?.abort(), [])
+
+  function updateReference(next: string, caret: number) {
+    const input = referenceInput.current
+    if (input && input.value !== next) input.value = next
+    input?.setSelectionRange(caret, caret)
+    setSelection({ start: caret, end: caret })
+    if (ticket === next) return
+    setTicket(next)
+    setError('')
+  }
+
+  function checkAnotherRequest() {
+    updateReference('', 0)
+    setDetails(undefined)
+    setReturningToLookup(true)
+  }
+
+  async function lookup(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (activeLookup.current || !complete) return
+    const controller = new AbortController()
+    activeLookup.current = controller
+    setBusy(true)
+    setError('')
+    const reference = `${ticket.slice(0, referencePrefixLength)}-${ticket.slice(referencePrefixLength)}`
+    try {
+      const result = await api<RequestStatusResult>('/public/requests/status', {
+        method: 'POST', body: JSON.stringify({ ticket: reference }), signal: controller.signal,
+      })
+      if (!controller.signal.aborted) setDetails(result)
+    } catch (issue) {
+      if (!controller.signal.aborted) setError((issue as Error).message)
+    } finally {
+      activeLookup.current = null
+      if (!controller.signal.aborted) setBusy(false)
+    }
+  }
+
+  return (
+    <Modal title="Check request status" description={!details ? 'Type or paste the reference number from your SF10 request.' : undefined}
+      className="request-status-dialog" onClose={onClose}
+      footer={details ? <button type="button" className="request-status-reset" onClick={checkAnotherRequest}>
+        Check another request status
+      </button> : undefined}>
+      {!details && <form className="request-status-form" data-returning={returningToLookup || undefined} onSubmit={lookup}>
+        <div className="reference-field">
+          <label className="request-status-heading" htmlFor={referenceId}>Reference number</label>
+          <div className="reference-controls">
+            <div className="reference-entry">
+              <input id={referenceId} ref={referenceInput} name="ticket" value={ticket} autoComplete="off"
+                autoCapitalize="characters" spellCheck={false} disabled={busy} required onChange={(event) => {
+                  const input = event.currentTarget
+                  const caret = referenceCharacters(input.value.slice(0, input.selectionStart ?? input.value.length)).length
+                  updateReference(referenceCharacters(input.value), caret)
+                }} onSelect={(event) => {
+                  const { selectionStart, selectionEnd } = event.currentTarget
+                  if (selectionStart !== null && selectionEnd !== null) setSelection({ start: selectionStart, end: selectionEnd })
+                }} onPaste={(event) => {
+                  const pasted = referenceCharacters(event.clipboardData.getData('text'))
+                  if (pasted.length !== referenceLayout(pasted).length) return
+                  event.preventDefault()
+                  updateReference(pasted, pasted.length)
+                }} />
+              <div className="reference-slots" aria-hidden="true" onClick={(event) => {
+                const cell = (event.target as HTMLElement).closest<HTMLElement>('[data-reference-slot]')
+                const input = referenceInput.current
+                if (!cell || !input || busy) return
+                const start = Math.min(Number(cell.dataset.referenceSlot), ticket.length)
+                const end = Math.min(start + 1, ticket.length)
+                input.focus()
+                input.setSelectionRange(start, end)
+                setSelection({ start, end })
+              }}>
+                {layout.slots.map((group, index) => <div className="reference-slot-group" key={group[0]}>
+                  {index === 1 && <span className="reference-separator">-</span>}
+                  {group.map(slot => <span className="reference-slot" key={slot} data-reference-slot={slot}
+                    data-selected={(slot >= selection.start && slot < selection.end) || undefined}
+                    data-active={(selection.start === selection.end && slot === Math.min(selection.start, layout.length - 1)) || undefined}>
+                    {ticket[slot]}
+                  </span>)}
+                </div>)}
+              </div>
+            </div>
+            <button type="submit" className="request-status-submit" disabled={busy || !complete}
+              aria-busy={busy} aria-label="Check status" title="Check status">
+              <ArrowRight size={20} aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+        {error && <p className="notice error" role="alert">{error}</p>}
+      </form>}
+      <div className="request-status-summary" role="status">
+        {busy ? 'Checking…' : details && <>
+          <span ref={statusHeading} className="request-status-heading" tabIndex={-1}>Current status</span>
+          {details.status === 'On Hold'
+            ? <StatusPill status={details.status} />
+            : <span className="sr-only">: {details.status}</span>}
+        </>}
+      </div>
+      {details && <>
+        <RequestTimeline status={details.status} />
+        <section className="request-status-details">
+          <h3 className="request-status-heading">Request details</h3>
+          <dl className="ticket-details">
+            <div><dt>Student name</dt><dd>{details.masked_student_name}</dd></div>
+            <div>
+              <dt>Learner Reference Number (LRN)</dt>
+              <dd><span className="sr-only">Ending in </span><span aria-hidden="true">••••••••</span>{details.lrn_last_four}</dd>
+            </div>
+            <div><dt>Document requested</dt><dd>SF10 (Junior High School)</dd></div>
+            <div><dt>Submitted</dt><dd><time dateTime={details.created_at}>{localDate(details.created_at)}</time></dd></div>
+            {details.released_at && <div><dt>Released</dt><dd><time dateTime={details.released_at}>{localDate(details.released_at)}</time></dd></div>}
+          </dl>
+        </section>
+        {details.pdf_available && <ReleasedSf10Download ticket={details.ticket} />}
+        <p className="request-status-updated">
+          Last updated: <time dateTime={details.last_updated_at}>{localDate(details.last_updated_at)}</time>
+        </p>
+      </>}
+    </Modal>
+  )
+}
+
+export function IntakeForm({ staff = false, onCreated, onSubmittingChange, formId }: {
   staff?: boolean
   onCreated?: (item: RequestItem) => void
   onSubmittingChange?: (busy: boolean) => void
-  onReceiptChange?: (visible: boolean) => void
   formId?: string
 }) {
   const [receipt, setReceipt] = useState<Receipt | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [emailUpdates, setEmailUpdates] = useState<boolean | null>(null)
+  const emailHelpId = useId()
+  const intakeHeading = useRef<HTMLHeadingElement>(null)
+  const startingAnother = useRef(false)
+
+  useEffect(() => {
+    if (staff) return
+    const controller = new AbortController()
+    void api<{ email_updates: boolean }>('/public/requests/options', { signal: controller.signal })
+      .then(options => { if (!controller.signal.aborted) setEmailUpdates(options.email_updates) })
+      .catch(() => { if (!controller.signal.aborted) setEmailUpdates(false) })
+    return () => controller.abort()
+  }, [staff])
+
+  useEffect(() => {
+    if (!receipt && startingAnother.current) {
+      startingAnother.current = false
+      intakeHeading.current?.focus()
+    }
+  }, [receipt])
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -107,7 +405,6 @@ export function IntakeForm({ staff = false, onCreated, onSubmittingChange, onRec
         onCreated?.(request)
       } else {
         setReceipt(await api<Receipt>('/public/requests', options))
-        onReceiptChange?.(true)
       }
     } catch (issue) {
       setError((issue as Error).message)
@@ -117,69 +414,205 @@ export function IntakeForm({ staff = false, onCreated, onSubmittingChange, onRec
     }
   }
 
-  if (receipt) return (
-    <div className="receipt" role="status">
-      <CheckCircle2 size={32} />
-      <h2>Request received</h2>
-      <p>Save this reference number and provide it to the administrator when following up.</p>
-      <strong>{receipt.ticket}</strong>
-      <button className="button secondary" onClick={() => { setReceipt(null); onReceiptChange?.(false) }}>Submit another request</button>
-    </div>
-  )
+  if (receipt) return <IntakeReceipt ticket={receipt.ticket} onReset={() => {
+    startingAnother.current = true
+    setReceipt(null)
+  }} />
 
-  return (
+  return <>
+    {!staff && <>
+      <h2 ref={intakeHeading} tabIndex={-1}>Request an SF10</h2>
+      <p className="muted">Submit a request for a Junior High School permanent academic record.</p>
+    </>}
     <form id={formId} className="intake-form" onSubmit={submit}>
-      <label className="full-field">Learner’s full name<input name="full_name" maxLength={160} autoComplete="name" required /></label>
+      <label className="full-field">Learner’s full name<input name="full_name" placeholder="Juan Dela Cruz" maxLength={160} autoComplete="name" required /></label>
       <label>Learner Reference Number<input name="lrn" inputMode="numeric" pattern="[0-9]{12}" maxLength={12} placeholder="12 digits" required /></label>
       <label>Last school year attended<input name="last_school_year" pattern="[0-9]{4}-[0-9]{4}" placeholder="2025-2026" maxLength={9} required /></label>
       <label>Level requested<input value="Junior High School (JHS)" disabled /></label>
       <label>Receiving school<input name="receiving_school" maxLength={160} required /></label>
       {staff && <Dropdown className="full-field" label="Request source" name="source" defaultValue="Walk-in" disabled={busy}
         options={[{ value: 'Walk-in', label: 'Walk-in' }, { value: 'Letter', label: 'Letter' }]} />}
-      <label className="full-field">Purpose<textarea name="purpose" rows={3} maxLength={500} required /></label>
+      <label className="full-field">Purpose<textarea className="intake-purpose" name="purpose" rows={3} maxLength={500} required /></label>
+      {!staff && <label className="full-field">
+        Email address (optional)
+        <input name="email" type="email" autoComplete="email" maxLength={254} aria-describedby={emailHelpId} disabled={!emailUpdates} />
+        <small id={emailHelpId} className="form-hint">{emailUpdates === false
+          ? 'Email updates are currently unavailable. You can still check your status using the reference number.'
+          : 'Get an email when the status of your request changes.'}</small>
+      </label>}
       {error && <p className="notice error full-field" role="alert">{error}</p>}
       {!formId && <button className="button primary full-field" disabled={busy} aria-busy={busy}>{busy ? 'Submitting…' : staff ? 'Log request' : 'Submit request'} <ArrowRight size={16} /></button>}
     </form>
-  )
+  </>
 }
 
-function RequestIntakeDialog({ staff = false, onClose, onCreated }: {
-  staff?: boolean
+function RequestIntakeDialog({ onClose, onCreated }: {
   onClose: () => void
   onCreated?: (item: RequestItem) => void
 }) {
   const [busy, setBusy] = useState(false)
-  const [submitted, setSubmitted] = useState(false)
   const formId = useId()
   return (
-    <Modal title={staff ? 'Log an SF10 request' : 'Request an SF10'}
-      description={staff ? 'Record a walk-in or letter request in the release queue.' : 'Submit a request for a Junior High School permanent academic record.'}
+    <Modal title="Log an SF10 request"
+      description="Record a walk-in or letter request in the release queue."
       onClose={onClose} busy={busy} wide
       footer={dismiss => <>
-        <button type="button" className={`button ${submitted ? 'primary' : 'secondary'}`} disabled={busy} onClick={dismiss}>
-          {submitted ? 'Done' : 'Cancel'}
+        <button type="button" className="button secondary" disabled={busy} onClick={dismiss}>Cancel</button>
+        <button type="submit" form={formId} className="button primary" disabled={busy} aria-busy={busy}>
+          {busy ? 'Submitting…' : 'Log request'} <ArrowRight size={16} aria-hidden="true" />
         </button>
-        {!submitted && <button type="submit" form={formId} className="button primary" disabled={busy} aria-busy={busy}>
-          {busy ? 'Submitting…' : staff ? 'Log request' : 'Submit request'} <ArrowRight size={16} aria-hidden="true" />
-        </button>}
       </>}>
-      <IntakeForm staff={staff} onCreated={onCreated} onSubmittingChange={setBusy}
-        onReceiptChange={setSubmitted} formId={formId} />
+      <IntakeForm staff onCreated={onCreated} onSubmittingChange={setBusy} formId={formId} />
     </Modal>
   )
 }
 
-function Ticket({ item, onBack, onUpdate }: { item: RequestItem; onBack: () => void; onUpdate: (item: RequestItem) => void }) {
+function updateRequestStatus(id: number, status: Status, recipient?: string) {
+  return api<RequestItem>(`/requests/${id}`, {
+    method: 'PATCH', body: JSON.stringify({ status, recipient }),
+  })
+}
+
+function DownloadCodeField({ code }: { code: string }) {
+  const inputId = useId()
+  const hintId = `${inputId}-hint`
+  const { copyState, copyValue } = useCopyValue(code)
+
+  return <div className="release-code-field">
+    <label htmlFor={inputId}>Download code</label>
+    <small id={hintId} className="form-hint release-code-hint">Share this download code only with the verified recipient.</small>
+    <div className="release-code-control">
+      <input id={inputId} className="release-code" aria-describedby={hintId} readOnly value={code}
+        onFocus={event => event.currentTarget.select()} />
+      <button type="button" className="release-code-copy" aria-label="Copy download code"
+        title={copyState === 'copied' ? 'Copied' : 'Copy download code'} onClick={() => void copyValue()}>
+        {copyState === 'copied' ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+      </button>
+    </div>
+    <span className="sr-only" role="status">{copyState === 'copied' ? 'Download code copied.' : ''}</span>
+    {copyState === 'failed' && <p role="status">Couldn’t copy automatically. Select and copy the code from the field.</p>}
+  </div>
+}
+
+function ReleaseRequestDialog({ item, onClose, onReleased }: {
+  item: RequestItem
+  onClose: () => void
+  onReleased: (item: RequestItem) => void
+}) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [deliveryResult, setDeliveryResult] = useState<{ delivery: ReleaseDelivery | null } | { error: string }>()
+  const [deliveryAttempt, setDeliveryAttempt] = useState(0)
+  const formId = useId()
+  const recipientHintId = `${formId}-recipient-hint`
+  const recipientInput = useRef<HTMLInputElement>(null)
+  const releaseSummary = useRef<HTMLParagraphElement>(null)
+  const released = item.status === 'Released'
+
+  useEffect(() => {
+    if (released) releaseSummary.current?.focus()
+    else recipientInput.current?.focus()
+  }, [released])
+
+  useEffect(() => {
+    if (!released) return
+    const controller = new AbortController()
+    api<ReleaseDelivery | null>(`/requests/${item.id}/delivery`, { signal: controller.signal }).then(delivery => {
+      if (!controller.signal.aborted) setDeliveryResult({ delivery })
+    }).catch((issue: Error) => {
+      if (!controller.signal.aborted) setDeliveryResult({ error: issue.message })
+    })
+    return () => controller.abort()
+  }, [deliveryAttempt, item.id, released])
+
+  async function save(action: () => Promise<void>, reviewAction: 'releasing' | 'publishing') {
+    if (busy) return
+    setBusy(true)
+    setError('')
+    try { await action() } catch (issue) {
+      setError(sf10ReviewTarget(issue)
+        ? `Preview the SF10 to review and lock the academic history before ${reviewAction}.`
+        : (issue as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const recipient = recipientInput.current?.value.trim()
+    if (!recipient) {
+      setError('Enter the recipient before recording a release.')
+      return
+    }
+
+    void save(async () => onReleased(await updateRequestStatus(item.id, 'Released', recipient)), 'releasing')
+  }
+
+  function publish() {
+    void save(async () => {
+      const delivery = await api<ReleaseDelivery>(`/requests/${item.id}/delivery`, { method: 'POST' })
+      setDeliveryResult({ delivery })
+    }, 'publishing')
+  }
+
+  return <Modal title={released ? 'Release details' : 'Release SF10'} className={released ? 'release-details-dialog' : undefined}
+    onClose={onClose} busy={busy} footer={dismiss => released
+      ? <button type="button" className="button secondary" onClick={dismiss} disabled={busy}>Done</button>
+      : <>
+      <button type="button" className="button secondary" disabled={busy} onClick={dismiss}>Cancel</button>
+      <button type="submit" form={formId} className="button primary" disabled={busy} aria-busy={busy}>
+        {busy ? 'Releasing…' : 'Release SF10'}
+      </button>
+    </>}>
+    {released ? <>
+      <section className="request-delivery">
+        {/* <h3>Online download</h3> */}
+        {!deliveryResult ? <p role="status">Loading download details…</p>
+          : 'error' in deliveryResult ? <p className="notice error" role="alert">{deliveryResult.error}{' '}
+            <button type="button" className="button text" onClick={() => {
+              setDeliveryResult(undefined)
+              setDeliveryAttempt(value => value + 1)
+            }}>Retry</button>
+          </p>
+          : deliveryResult.delivery ? <>
+            <DownloadCodeField code={deliveryResult.delivery.access_code} />
+          </> : <>
+            <p>This request was released before online downloads were available.</p>
+            <button type="button" className="ticket-link" disabled={busy} aria-busy={busy} onClick={publish}>
+              <span>{busy ? 'Publishing…' : 'Publish SF10 PDF'}</span> <ArrowRight size={15} aria-hidden="true" />
+            </button>
+          </>}
+        {error && <p className="notice error" role="alert">{error}</p>}
+      </section>
+      <p className="notice success release-summary" ref={releaseSummary} tabIndex={-1}>
+        {item.released_at
+          ? <>Released <time dateTime={item.released_at}>{localDate(item.released_at)}</time> by {item.releasing_staff} to {item.recipient}.</>
+          : 'This request has been released.'}
+      </p>
+    </> : <form id={formId} className="release-confirmation-form" onSubmit={submit}>
+      <label>Recipient<input ref={recipientInput} aria-describedby={recipientHintId} maxLength={160} required disabled={busy} /></label>
+      <small id={recipientHintId} className="form-hint">Releasing saves the SF10 PDF and creates a download code for the verified recipient.</small>
+      {error && <p className="notice error" role="alert">{error}</p>}
+    </form>}
+  </Modal>
+}
+
+function Ticket({ item, onBack, onUpdate }: { item: RequestItem; onBack?: () => void; onUpdate: (item: RequestItem) => void }) {
   const [error, setError] = useState('')
   const [history, setHistory] = useState<EventItem[]>([])
-  const [target, setTarget] = useState<Status | ''>('')
-  const [recipient, setRecipient] = useState('')
+  const [releaseDialogOpen, setReleaseDialogOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [sf10Review, setSf10Review] = useState<{ enrollmentId?: number }>()
   const [preview, setPreview] = useState<{ blob: Blob }>()
+  const next = nextStatus[item.status]
+  const released = item.status === 'Released'
+
   useEffect(() => {
     const controller = new AbortController()
-    api<EventItem[]>(`/requests/${item.id}/history`, { signal: controller.signal }).then(setHistory).catch((issue: Error) => {
+    api<EventItem[]>(`/requests/${item.id}/history`, { signal: controller.signal }).then(events => {
+      if (!controller.signal.aborted) setHistory(events)
+    }).catch((issue: Error) => {
       if (!controller.signal.aborted) setError(issue.message)
     })
     return () => controller.abort()
@@ -208,63 +641,58 @@ function Ticket({ item, onBack, onUpdate }: { item: RequestItem; onBack: () => v
     })
   }
 
-  function update(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    if (!target) return
-    void run(async () => {
-      const result = await api<RequestItem>(`/requests/${item.id}`, {
-        method: 'PATCH', body: JSON.stringify({ status: target, ...(target === 'Released' ? { recipient } : {}) }),
-      })
-      setTarget('')
-      setRecipient('')
-      onUpdate(result)
-    })
+  function handleTimelineAction() {
+    if (busy) return
+    if (released || next === 'Released') {
+      setError('')
+      setReleaseDialogOpen(true)
+    } else if (next) {
+      void run(async () => onUpdate(await updateRequestStatus(item.id, next)))
+    }
   }
 
   return (
-    <section className="panel ticket">
-      <button className="button text" onClick={onBack}><ArrowLeft size={16} /> Back to queue</button>
-      <div className="panel-heading">
-        <div><p className="eyebrow">{item.ticket}</p><h2>{item.full_name}</h2></div>
-        <StatusPill status={item.status} />
+    <section className={onBack ? 'panel ticket' : 'ticket ticket-in-dialog'}>
+      {onBack && <button className="button text" onClick={onBack}><ArrowLeft size={16} /> Back to queue</button>}
+      {onBack && <p className="eyebrow">{item.ticket}</p>}
+      <div className="ticket-heading-row">
+        <div className="ticket-person">
+          <h2>{item.full_name}</h2>
+          <StatusPill status={item.status} />
+        </div>
+        <button className="button secondary" type="button" aria-haspopup="dialog" disabled={busy} onClick={previewTicket}>
+          <Eye size={16} aria-hidden="true" /> Preview SF10 PDF
+        </button>
       </div>
       <dl className="ticket-details">
-        <div><dt>LRN</dt><dd>{item.lrn}</dd></div>
-        <div><dt>Level / last school year</dt><dd>{item.level_requested} · {item.last_school_year}</dd></div>
-        <div><dt>Receiving school</dt><dd>{item.receiving_school}</dd></div>
-        <div><dt>Intake</dt><dd>{item.source} · {localDate(item.created_at)}</dd></div>
-        <div className="full-field"><dt>Purpose</dt><dd>{item.purpose}</dd></div>
+        <div><dt><strong>LRN</strong></dt><dd>{item.lrn}</dd></div>
+        <div><dt><strong>Level / last school year</strong></dt><dd>{item.level_requested} · {item.last_school_year}</dd></div>
+        <div><dt><strong>Receiving school</strong></dt><dd>{item.receiving_school}</dd></div>
+        <div><dt><strong>Request details</strong></dt><dd>{item.source} · {localDate(item.created_at)}</dd></div>
+        <div className="full-field"><dt><strong>Purpose</strong></dt><dd>{item.purpose}</dd></div>
       </dl>
-      <button className="button secondary" type="button" aria-haspopup="dialog" disabled={busy} onClick={previewTicket}>
-        <Eye size={16} aria-hidden="true" /> Preview SF10 PDF
-      </button>
       {sf10Review && <Suspense fallback={<p className="muted" role="status">Opening grade review…</p>}>
         <Sf10ReviewDialog enrollmentId={sf10Review.enrollmentId} learnerName={item.full_name}
           onClose={() => setSf10Review(undefined)} openPdfPreview={openPdfPreview} />
       </Suspense>}
       {preview && <FilePreviewModal title="SF10 preview" name={`SF10-${item.ticket}.pdf`}
         mime="application/pdf" file={preview} onClose={() => setPreview(undefined)} />}
-      {nextStatuses[item.status].length > 0 && (
-        <form className="ticket-update" onSubmit={update}>
-          <Dropdown label="Move request to" value={target} onChange={value => setTarget(value as Status | '')}
-            placeholder="Select a status" required disabled={busy}
-            options={nextStatuses[item.status].map(status => ({ value: status, label: status }))} />
-          {target === 'Released' && <label>Recipient<input value={recipient} onChange={(event) => setRecipient(event.target.value)} maxLength={160} required /></label>}
-          <button className="button primary" disabled={!target || busy}>Update status</button>
-        </form>
-      )}
-      {item.released_at && <p className="notice success">Released {localDate(item.released_at)} by {item.releasing_staff} to {item.recipient}.</p>}
+      <div className="ticket-timeline-heading">
+        <h3>Request Timeline</h3>
+        {(next || released) && <button type="button" className="ticket-link" disabled={busy}
+          aria-haspopup={released || next === 'Released' ? 'dialog' : undefined} onClick={handleTimelineAction}>
+          <span>{released ? 'View release details' : `Move to ${next}`}</span> <ArrowRight size={15} aria-hidden="true" />
+        </button>}
+      </div>
+      <RequestTimeline status={item.status} history={history} />
+      {releaseDialogOpen && <ReleaseRequestDialog item={item} onClose={() => setReleaseDialogOpen(false)} onReleased={onUpdate} />}
       {error && <p className="notice error" role="alert">{error}</p>}
-      <h3>Activity</h3>
-      <ul className="ticket-history">{history.map((event, index) => <li key={`${event.created_at}-${index}`}>
-        <StatusPill status={event.status} /><span>{localDate(event.created_at)} · {event.staff_name ?? 'Online intake'}</span>
-      </li>)}</ul>
     </section>
   )
 }
 
-export function Requests() {
-  const [rows, setRows] = useState<RequestItem[]>([])
+export function Requests({ dashboard = false }: { dashboard?: boolean }) {
+  const [result, setResult] = useState<{ path: string; rows: RequestItem[] }>()
   const [filter, setFilter] = useState<Status | ''>('')
   const [search, setSearch] = useState('')
   const [page, setPage] = useState(0)
@@ -275,18 +703,20 @@ export function Requests() {
   const [revision, setRevision] = useState(0)
   const pageSize = 20
   const query = search.trim()
+  const params = new URLSearchParams({ offset: String(page * pageSize), limit: String(pageSize + 1), q: query })
+  if (filter) params.set('status', filter)
+  const path = `/requests?${params}`
+  const rows = result?.path === path ? result.rows : []
 
   useEffect(() => {
     if (selected) return
     const controller = new AbortController()
-    const params = new URLSearchParams({ offset: String(page * pageSize), limit: String(pageSize + 1), q: query })
-    if (filter) params.set('status', filter)
     setLoading(true)
     setError('')
     const timer = window.setTimeout(async () => {
       try {
-        const items = await api<RequestItem[]>(`/requests?${params}`, { signal: controller.signal })
-        if (!controller.signal.aborted) setRows(items)
+        const items = await api<RequestItem[]>(path, { signal: controller.signal })
+        if (!controller.signal.aborted) setResult({ path, rows: items })
       } catch (issue) {
         if (!controller.signal.aborted) setError((issue as Error).message)
       } finally {
@@ -297,39 +727,49 @@ export function Requests() {
       window.clearTimeout(timer)
       controller.abort()
     }
-  }, [selected, filter, page, query, revision])
+  }, [selected, path, query, revision])
 
-  if (selected) return <Ticket key={selected.id} item={selected} onBack={() => setSelected(null)} onUpdate={setSelected} />
+  function updateSelected(item: RequestItem) {
+    setSelected(current => current?.id === item.id ? item : current)
+    if (dashboard) setResult(current => current && { ...current, rows: current.rows.map(row => row.id === item.id ? item : row) })
+    setRevision(value => value + 1)
+  }
+
+  if (selected && !dashboard) return <Ticket key={selected.id} item={selected} onBack={() => setSelected(null)} onUpdate={updateSelected} />
 
   const filtered = Boolean(query || filter)
   return (
-    <section className="panel request-queue" aria-label="Release queue">
-      <div className="panel-heading">
+    <section className={dashboard ? 'panel dashboard-activity' : 'panel request-queue'} aria-label={dashboard ? 'Recent SF10 requests' : 'Release queue'}>
+      {dashboard ? <div className="panel-heading">
+        <h2>Recent SF10 requests</h2>
+        <a className="button text" href="#/releases">View queue <ArrowUpRight size={15} aria-hidden="true" /></a>
+      </div> : <div className="panel-heading">
         <div><h2>Release queue</h2><p>Review and fulfill online, walk-in, and letter requests.</p></div>
         <button className="button primary" type="button" aria-haspopup="dialog" onClick={() => setAdding(true)}><Plus size={17} /> Log request</button>
-      </div>
-      <div className="queue-controls">
+      </div>}
+      {!dashboard && <div className="queue-controls">
         <label className="search-field"><Search size={16} aria-hidden="true" />
           <input type="search" value={search} onChange={(event) => { setSearch(event.target.value); setPage(0) }}
             maxLength={160} placeholder="Name, LRN or ticket" aria-label="Find a release request" />
         </label>
         <Dropdown aria-label="Filter by status" value={filter} onChange={value => { setPage(0); setFilter(value as Status | '') }}
           options={[{ value: '', label: 'All statuses' }, ...requestStatuses.map(status => ({ value: status, label: status }))]} />
-      </div>
-      {loading ? <div className="empty-state" role="status"><p>Loading requests…</p></div> : error ? (
+      </div>}
+      {(loading && (!dashboard || !rows.length)) ? <div className="empty-state" role="status"><p>Loading requests…</p></div> : error ? (
         <div className="notice error" role="alert">{error} <button className="button text" onClick={() => setRevision((value) => value + 1)}>Retry</button></div>
       ) : rows.length === 0 ? (
         <div className="empty-state" role="status">
           <ClipboardList size={26} aria-hidden="true" />
-          <h3>{filtered ? 'No matching requests' : 'No requests yet'}</h3>
-          <p>{filtered ? 'Try another search or status.' : 'New requests will appear here as soon as they are submitted.'}</p>
+          <h3>{filtered || page > 0 ? 'No matching requests' : 'No requests yet'}</h3>
+          <p>{filtered ? 'Try another search or status.' : page > 0 ? 'Return to the previous page to see more requests.' : 'New requests will appear here as soon as they are submitted.'}</p>
         </div>
       ) : (
         <div className="queue-list">{rows.slice(0, pageSize).map((item) => (
-          <button className="queue-row" key={item.id} onClick={() => setSelected(item)}>
-            <span className="tile-icon lavender"><FileText size={17} /></span>
-            <span className="queue-title"><strong>{item.full_name}</strong><small>{item.ticket} · {item.source}</small></span>
-            <StatusPill status={item.status} /><ArrowRight size={16} />
+          <button type="button" className={`queue-row${dashboard ? ' dashboard-request-row' : ''}`} key={item.id}
+            aria-haspopup={dashboard ? 'dialog' : undefined} onClick={() => setSelected(item)}>
+            <span className="tile-icon lavender"><FileText size={17} aria-hidden="true" /></span>
+            <span className="queue-title"><strong>{item.full_name}</strong><small>{item.ticket}{!dashboard && ` · ${item.source}`}</small></span>
+            <StatusPill status={item.status} /><ArrowRight size={16} aria-hidden="true" />
           </button>
         ))}</div>
       )}
@@ -338,8 +778,14 @@ export function Requests() {
         <span>Page {page + 1}</span>
         <button className="button secondary" disabled={rows.length <= pageSize || loading} onClick={() => setPage((value) => value + 1)}>Next</button>
       </div>}
-      {adding && <RequestIntakeDialog staff onClose={() => setAdding(false)}
+      {adding && <RequestIntakeDialog onClose={() => setAdding(false)}
         onCreated={(item) => { setAdding(false); setSelected(item) }} />}
+      {dashboard && selected && <Modal title={`SF10 request ${selected.ticket}`} className="ticket-dialog" wide onClose={() => setSelected(null)}
+        headerContent={
+          <h2 className="ticket-dialog-title">SF10 request <span className="status-pill ticket-reference">{selected.ticket}</span></h2>
+        }>
+        <Ticket key={selected.id} item={selected} onUpdate={updateSelected} />
+      </Modal>}
     </section>
   )
 }

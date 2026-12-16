@@ -39,7 +39,7 @@ LearnerReference = Annotated[str, Path(pattern=r"^[0-9]{12}$")]
 FORM_LABELS = {"sf9": "SF9", "sf10": "SF10-JHS"}
 FORM_ASSETS = FilePath(__file__).with_name("assets")
 SF10_HISTORY_SLOTS = 5
-# RAPID is a single-school register. These are the identifiers in the school's ECR header.
+# SMART is a single-school register. These are the identifiers in the school's ECR header.
 SF10_SCHOOL = {
     "name": "Pateros National High School", "id": "305466", "district": "10",
     "division": "Taguig City and Pateros", "region": "NCR",
@@ -658,7 +658,7 @@ def download_sf9(enrollment_id: RecordId, db: Database, user: Staff):
     detail = academic.enrollment_detail(db, enrollment)
     signatories = _section_signatories(db, enrollment.section_id, detail["section"]["adviser_id"])
     record = sf9_record_view(detail, signatories)
-    return pdf_download(template, [record], "RAPID-SF9.pdf", form_type="sf9")
+    return pdf_download(template, [record], "SMART-SF9.pdf", form_type="sf9")
 
 
 def _section_signatories(db: Session, section_id: int, adviser_id: int | None) -> dict[str, str | None]:
@@ -694,7 +694,7 @@ def sf10_document(db: Session, lrn: str, *, review_year: str | None = None) -> R
             "enrollment_id": enrollment_id,
         })
     template = get_template(db, "sf10")
-    return pdf_download(template, [history_view(db, history, template)], "RAPID-SF10-JHS.pdf", form_type="sf10")
+    return pdf_download(template, [history_view(db, history, template)], "SMART-SF10-JHS.pdf", form_type="sf10")
 
 
 @router.get("/{form_type}/sections/{section_id}", response_class=PdfResponse, response_model=None)
@@ -724,4 +724,4 @@ def download_section(form_type: FormType, section_id: RecordId, db: Database, us
         if missing:
             raise HTTPException(409, f"{missing} section learner(s) have no locked academic history. Lock their records before downloading the batch.")
         records = [history_view(db, history, template) for history in histories]
-    return pdf_download(template, records, f"RAPID-{FORM_LABELS[form_type]}-section-{section_id}.pdf", form_type=form_type)
+    return pdf_download(template, records, f"SMART-{FORM_LABELS[form_type]}-section-{section_id}.pdf", form_type=form_type)

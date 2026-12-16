@@ -156,13 +156,7 @@
   white-space: pre-wrap;
   font-size: .68rem;
 }
-.calendar-workspace .calendar-task-tile:is(:hover, :focus-visible) :is(strong, .calendar-task-description) {
-  -webkit-line-clamp: unset;
-}
-.calendar-workspace .planner-all-day-column:has(.calendar-task-tile:is(:hover, :focus-visible)) {
-  max-height: min(15rem, 42dvh);
-}
-.calendar-task-note { color: var(--planner-muted); white-space: pre-wrap; }
+.calendar-entry-note { color: var(--planner-muted); white-space: pre-wrap; }
 
 .calendar-details {
   display: flex;
@@ -183,26 +177,8 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.calendar-details-title {
-  display: flex;
-  align-items: center;
-  gap: .25rem;
-}
 .calendar-details-heading h3 { font-size: 1rem; }
 .calendar-details-heading p { color: var(--planner-muted); font-size: .76rem; margin-top: .2rem; }
-.calendar-class-edit {
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: 1.65rem;
-  height: 1.65rem;
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-small);
-  color: var(--planner-muted);
-  background: transparent;
-}
-.calendar-class-edit:hover:not(:disabled) { color: var(--planner-accent); background: var(--planner-wash); }
 .calendar-details-body {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -215,6 +191,7 @@
   overflow-wrap: anywhere;
   font-size: .81rem;
 }
+.calendar-entry-dialog .calendar-details-body { padding: 0; overflow: visible; }
 .calendar-entry-actions,
 .calendar-section-footer,
 .calendar-section-actions {
@@ -401,9 +378,9 @@
 
 @media (prefers-reduced-motion: no-preference) {
   .calendar-details { animation: calendar-details-enter var(--motion-enter) var(--motion-ease) backwards; }
-  .planner-week-table[data-week-motion="next"] { --week-enter-offset: 7px; }
-  .planner-week-table[data-week-motion="previous"] { --week-enter-offset: -7px; }
-  .planner-week-table[data-week-motion] { animation: calendar-week-enter var(--motion-enter) var(--motion-ease); }
+  :is(.planner-week-table, .planner-preview-days)[data-week-motion="next"] { --week-enter-offset: 7px; }
+  :is(.planner-week-table, .planner-preview-days)[data-week-motion="previous"] { --week-enter-offset: -7px; }
+  :is(.planner-week-table, .planner-preview-days)[data-week-motion] { animation: calendar-week-enter var(--motion-enter) var(--motion-ease); }
 }
 
 @keyframes calendar-details-enter {

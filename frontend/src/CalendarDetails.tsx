@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'rea
 import { BookOpen, Check, ClipboardList, Clock3, Pencil, Plus, X } from 'lucide-react'
 import { api } from './api'
 import { CalendarAttachment } from './CalendarAttachment'
+import { Modal } from './components/Modal'
 import type { TaskStatus } from './TaskBoard'
 
 type Lesson = {
@@ -179,28 +180,7 @@ export function CalendarDetails({ title, subtitle, classDetails, description, pa
     )
   }
 
-  return (
-    <aside className="planner-panel calendar-details" aria-label="Calendar entry details"
-      onKeyDown={event => {
-        if (event.key !== 'Escape' || busy) return
-        if (event.target instanceof Element && event.target.closest('dialog[open]')) return
-        event.stopPropagation()
-        onClose()
-      }}>
-      <header className="calendar-details-head">
-        <div className="calendar-details-heading">
-          <div className="calendar-details-title">
-            <h3>{title}</h3>
-            {classDetails && <button type="button" className="calendar-class-edit" disabled={busy} onClick={onEdit}
-              aria-label="Edit recurring class" title="Edit recurring class">
-              <Pencil size={13} strokeWidth={1.6} aria-hidden="true" />
-            </button>}
-          </div>
-          <p>{subtitle}</p>
-          {classDetails && <p>{classDetails}</p>}
-        </div>
-        <button ref={close} className="planner-icon" type="button" aria-label="Close entry details" disabled={busy} onClick={onClose}><X size={19} /></button>
-      </header>
+  const body = (
       <div className="calendar-details-body">
         {!classDetails && <div className="calendar-entry-actions">
           {complete && <span className="calendar-entry-status" data-status={complete.status}>
@@ -208,15 +188,15 @@ export function CalendarDetails({ title, subtitle, classDetails, description, pa
             {statusLabels[complete.status]}
           </span>}
           <div className="planner-controls">
-            <button type="button" className="calendar-detail-action" disabled={busy} onClick={onEdit} aria-label="Edit entry">
-              <Pencil size={14} aria-hidden="true" /> Edit
+            <button type="button" className="calendar-detail-action" disabled={busy} onClick={onEdit} aria-label={complete ? 'Edit task' : 'Edit entry'}>
+              <Pencil size={14} aria-hidden="true" /> {complete ? 'Edit task' : 'Edit'}
             </button>
             {complete && <button type="button" className="calendar-detail-action" disabled={busy || complete.busy} onClick={complete.toggle}>
               <Check size={15} aria-hidden="true" /> {complete.done ? 'Reopen' : 'Complete'}
             </button>}
           </div>
         </div>}
-        {description && <p className="calendar-task-note">{description}</p>}
+        {description && <p className="calendar-entry-note">{description}</p>}
         {complete?.error && <p className="planner-error" role="alert">{complete.error}</p>}
         {loadError && <div className="planner-error" role="alert">{loadError}
           <button type="button" className="planner-text-button" onClick={() => { setLoadError(''); setAttempt(current => current + 1) }}>Try again</button>
@@ -247,6 +227,34 @@ export function CalendarDetails({ title, subtitle, classDetails, description, pa
           </DetailsSection>
         </>}
       </div>
+  )
+
+  if (complete || classDetails) return (
+    <Modal title={title} description={classDetails ? `${subtitle} · ${classDetails}` : `Task details · ${subtitle}`}
+      className="planner-shell calendar-entry-dialog" onClose={onClose} busy={busy}
+      footer={classDetails && <button type="button" className="button secondary" disabled={busy} onClick={onEdit}>
+        <Pencil size={14} aria-hidden="true" /> Edit recurring class
+      </button>}>
+      {body}
+    </Modal>
+  )
+
+  return (
+    <aside className="planner-panel calendar-details" aria-label="Calendar entry details"
+      onKeyDown={event => {
+        if (event.key !== 'Escape' || busy) return
+        if (event.target instanceof Element && event.target.closest('dialog[open]')) return
+        event.stopPropagation()
+        onClose()
+      }}>
+      <header className="calendar-details-head">
+        <div className="calendar-details-heading">
+          <h3>{title}</h3>
+          <p>{subtitle}</p>
+        </div>
+        <button ref={close} className="planner-icon" type="button" aria-label="Close entry details" disabled={busy} onClick={onClose}><X size={19} /></button>
+      </header>
+      {body}
     </aside>
   )
 }

@@ -367,11 +367,11 @@ function MasterlistActions({ section, workbookYear, onSection, onWorkbookContent
     <div className="rr-setup-actions">
       {/* {section && !workbookYear && <>
         <button className="rr-button rr-button--secondary" type="button" disabled={busy}
-          onClick={() => void action.run('downloading', () => download(`${sectionPath}/masterlist-template`, `RAPID-masterlist-${section.id}.xlsx`))}>
+          onClick={() => void action.run('downloading', () => download(`${sectionPath}/masterlist-template`, `SMART-masterlist-${section.id}.xlsx`))}>
           <ArrowDownToLine size={16} aria-hidden="true" /> Blank template
         </button>
         <button className="rr-button rr-button--secondary" type="button" disabled={busy}
-          onClick={() => void action.run('downloading', () => download(`${sectionPath}/masterlist`, `RAPID-masterlist-${section.id}.xlsx`))}>
+          onClick={() => void action.run('downloading', () => download(`${sectionPath}/masterlist`, `SMART-masterlist-${section.id}.xlsx`))}>
           <ArrowDownToLine size={16} aria-hidden="true" /> Download roster
         </button>
       </>} */}
@@ -451,10 +451,10 @@ function GradeWorkspace({ section, filters, refresh, children }: {
         <div><button type="button" className="rr-button rr-button--secondary" disabled={busy}
           onClick={() => uploadGrades(gradeRetry.file, false)}>Import Term {term} grades only</button></div>
       )}
-      {/* {section && <Panel title="Grade template" description="Use the RAPID template for grades and SF2 attendance, or upload an ECR workbook for the selected term. Re-upload a corrected workbook to apply revisions." icon={<FileSpreadsheet size={20} aria-hidden="true" />}>
+      {/* {section && <Panel title="Grade template" description="Use the SMART template for grades and SF2 attendance, or upload an ECR workbook for the selected term. Re-upload a corrected workbook to apply revisions." icon={<FileSpreadsheet size={20} aria-hidden="true" />}>
         <div className="rr-buttons">
           <button className="rr-button rr-button--secondary" type="button" disabled={busy}
-            onClick={() => void action.run('downloading', () => download(`${path}/grade-template?term=${term}`, `RAPID-grades-${section.id}-term-${term}.xlsx`))}>
+            onClick={() => void action.run('downloading', () => download(`${path}/grade-template?term=${term}`, `SMART-grades-${section.id}-term-${term}.xlsx`))}>
             <ArrowDownToLine size={16} aria-hidden="true" /> Download pre-filled template
           </button>
         </div>
@@ -470,7 +470,7 @@ type FormPdf = { blob: Blob; form: FormType; name: string }
 
 async function loadFormPdf(form: FormType, { section, detail }: FormSource): Promise<FormPdf> {
   const target = section ? `sections/${section.id}` : form === 'sf9' ? detail.id : encodeURIComponent(detail.lrn)
-  const name = `RAPID-${form.toUpperCase()}${section ? `-section-${section.id}` : ''}.pdf`
+  const name = `SMART-${form.toUpperCase()}${section ? `-section-${section.id}` : ''}.pdf`
   const blob = await apiBlob(`/forms/${form}/${target}`)
   return { blob, form, name }
 }
@@ -1313,10 +1313,7 @@ export function Sf10ReviewDialog({ enrollmentId, learnerName, onClose, openPdfPr
 
   return (
     <Modal wide title={ready ? 'SF10 is ready to preview' : reviewing ? 'Review final grades' : 'SF10 needs locked final grades'}
-      description={reviewing
-        ? record.data ? `Academic Year ${record.data.year.name}` : learnerName
-        : <>RAPID can’t generate an SF10 for <strong>{learnerName}</strong> until at least one school year has locked final grades.</>}
-      onClose={onClose} busy={Boolean(action.pending)}
+     onClose={onClose} busy={Boolean(action.pending)}
       footer={!reviewing || ready ? dismiss => <>
         <button className="button secondary" type="button" onClick={dismiss} disabled={Boolean(action.pending)}>{ready ? 'Done' : 'Close'}</button>
         {!reviewing && enrollmentId != null && <button className="button primary" type="button" onClick={() => setReviewing(true)}>
@@ -1330,9 +1327,18 @@ export function Sf10ReviewDialog({ enrollmentId, learnerName, onClose, openPdfPr
           <Eye size={16} aria-hidden="true" /> {action.pending ? 'Opening preview…' : 'Preview SF10 PDF'}
         </button>}
       </> : undefined}>
-      {!reviewing ? <p className="rr-help">{enrollmentId != null
-        ? 'Review the learner’s term grades and attendance, then lock the final grades when they’re ready.'
-        : 'No enrollment is available to review. Import the learner’s masterlist or historical grades first.'}</p>
+      {!reviewing ?   <p className="rr-help">
+          {enrollmentId != null ? (
+            <>
+              You can’t generate an SF10 for <strong>{learnerName}</strong> until
+              at least one school year has locked final grades.
+              Review the learner’s term grades and attendance, then lock
+              the final grades when they’re ready.
+            </>
+          ) : (
+            'No enrollment is available to review. Import the learner’s masterlist or historical grades first.'
+          )}
+        </p>
         : <div className="rr-page rr-sf10-review" ref={reviewRegion} tabIndex={-1}>
           <RemoteStatus busy={record.busy && !record.data} error={record.error} onRetry={() => setRevision(value => value + 1)} />
           {record.data && <PromotionReview detail={record.data} section={record.data.section} year={record.data.year} refresh={refreshRecord} />}
@@ -1570,7 +1576,7 @@ function StaffCreation({ formId, year, sections, refresh, action }: {
 function HistoryImportActions({ refresh, action }: { refresh: () => void; action: SetupAction }) {
   return (
     <>
-      <button className="rr-button rr-button--secondary" type="button" disabled={Boolean(action.pending)} onClick={() => void action.run('downloading', () => download('/history/template', 'RAPID-prior-final-grades.xlsx'))}><ArrowDownToLine size={16} aria-hidden="true" /> Download template</button>
+      <button className="rr-button rr-button--secondary" type="button" disabled={Boolean(action.pending)} onClick={() => void action.run('downloading', () => download('/history/template', 'SMART-prior-final-grades.xlsx'))}><ArrowDownToLine size={16} aria-hidden="true" /> Download template</button>
       <UploadButton label="Upload Excel workbook" busy={Boolean(action.pending)} onFile={(file) => void action.run('importing', async () => {
         const result = await api<{ created: number }>('/history/import', { method: 'POST', body: fileBody(file) })
         refresh()
@@ -1810,7 +1816,7 @@ function SetupDialog({ tile: entryTile, registrar, onClose, years, year, section
       if (generateSf9) {
         try {
           const blob = await apiBlob(`/forms/sf9/sections/${sectionId}`)
-          setSf9Preview({ blob, name: `RAPID-SF9-section-${sectionId}.pdf` })
+          setSf9Preview({ blob, name: `SMART-SF9-section-${sectionId}.pdf` })
         } catch {
           return {
             kind: 'error',
@@ -1900,7 +1906,7 @@ function SetupDialog({ tile: entryTile, registrar, onClose, years, year, section
                   <strong id={`${followupFormId}-sf9-label`}>Generate SF9 batch PDF</strong>
                   <small id={`${followupFormId}-sf9-detail`}>{saveWorkbookGrades || saveWorkbookAttendance
                     ? 'Save the selected data first, then preview the section’s SF9.'
-                    : 'Preview the section’s SF9 using the records already saved in RAPID.'}</small>
+                    : 'Preview the section’s SF9 using the records already saved in SMART.'}</small>
                 </span>
               </label> */}
             </fieldset>
@@ -2044,7 +2050,7 @@ export function Records({ user, view, yearId, onChange }: { user: User; view: Vi
     </div>
   }
   return (
-    <div className={`rr-page${paginate && canAccess ? ' rr-page--roster' : ''}`}>
+    <div className={`rr-page${view === 'setup' ? ' rr-page--setup' : paginate && canAccess ? ' rr-page--roster' : ''}`}>
       {!canAccess ? <Empty title="Administrator access required" standalone>Only administrators can use this workflow.</Empty> : <>
         {yearStatus}
         {view === 'setup' ? (

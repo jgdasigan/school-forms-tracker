@@ -54,6 +54,7 @@ export function Modal({ title, description, headerContent, children, footer, onC
       aria-describedby={!headerContent && description ? descriptionId : undefined}
       onCancel={(event) => {
         event.preventDefault()
+        event.stopPropagation()
         dismiss()
       }}
     >

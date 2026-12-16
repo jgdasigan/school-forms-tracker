@@ -66,6 +66,15 @@
     animation: rapid-dialog-enter var(--motion-enter) var(--motion-ease) backwards;
   }
 
+  .request-status-dialog :is(.request-status-summary:has(.request-status-heading), .request-timeline,
+    .request-status-details, .request-status-updated, .request-status-reset, .request-status-form[data-returning]) {
+    animation: rapid-reveal var(--motion-enter) var(--motion-ease) backwards;
+  }
+
+  .request-status-submit:enabled > svg {
+    animation: rapid-check-in var(--motion-quick) var(--motion-ease) backwards;
+  }
+
   .modal[open]::backdrop,
   .workspace-scrim {
     animation: rapid-fade-in var(--motion-enter) ease-out backwards;
@@ -85,6 +94,15 @@
 
   .planner-task-check[aria-checked="true"] > svg {
     animation: rapid-check-in var(--motion-quick) var(--motion-ease) backwards;
+  }
+
+  .receipt-check {
+    animation: rapid-receipt-check-enter 420ms var(--motion-ease) backwards;
+  }
+
+  .receipt-check path {
+    stroke-dasharray: 1;
+    animation: rapid-check-draw var(--motion-enter) ease-out 120ms backwards;
   }
 
   button[aria-busy="true"]::before {
@@ -147,6 +165,17 @@
 
 @keyframes rapid-check-in {
   from { opacity: 0; scale: .6; }
+}
+
+@keyframes rapid-receipt-check-enter {
+  from { opacity: 0; translate: 0 6px; scale: .7; }
+  60% { opacity: 1; translate: 0 -3px; scale: 1.1; }
+  to { opacity: 1; translate: 0 0; scale: 1; }
+}
+
+@keyframes rapid-check-draw {
+  from { stroke-dashoffset: 1; }
+  to { stroke-dashoffset: 0; }
 }
 
 @keyframes rapid-spin {

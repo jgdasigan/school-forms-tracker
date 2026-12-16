@@ -7,16 +7,18 @@ import {
 } from 'lucide-react'
 import { api, hasSession, setSession, staffRoleLabels, type LoginResult, type User } from './api'
 import schoolSeal from './assets/pnhs-seal.png'
-import { AskRapid } from './components/AskRapid'
+import smartMark from './assets/smart-mark.svg'
+import { AskSmart } from './components/AskSmart'
 import { ThemeToggle } from './components/ThemeToggle'
-import { IntakeForm, ReleaseAudit, Requests, StatusPill, type RequestItem } from './Requests'
+import { IntakeForm, ReleaseAudit, Requests, RequestStatusDialog } from './Requests'
 
 const Planner = lazy(() => import('./Planner').then(module => ({ default: module.Planner })))
 const PlannerPreview = lazy(() => import('./Planner').then(module => ({ default: module.PlannerPreview })))
 const Records = lazy(() => import('./Records').then(module => ({ default: module.Records })))
 
-type View = 'overview' | 'records' | 'setup' | 'promotion' | 'grades' | 'forms' | 'releases' | 'audit' | 'calendar' | 'tasks' | 'request'
-type StaffView = Exclude<View, 'request'>
+type PublicView = 'request' | 'request-status'
+type StaffView = 'overview' | 'records' | 'setup' | 'promotion' | 'grades' | 'forms' | 'releases' | 'audit' | 'calendar' | 'tasks'
+type View = StaffView | PublicView
 type Year = { id: number; name: string; active?: boolean; is_active?: boolean }
 type Section = { id: number; name: string; grade_level: number }
 const titles: Record<View, string> = {
@@ -31,6 +33,7 @@ const titles: Record<View, string> = {
   calendar: 'My calendar',
   tasks: 'Task Board',
   request: 'Request an SF10',
+  'request-status': 'Check request status',
 }
 const managementLinks = [
   { view: 'setup', icon: School },
@@ -56,8 +59,14 @@ function isRecordView(view: StaffView): view is typeof recordViews[number] {
   return recordViews.some(recordView => recordView === view)
 }
 
+function isStaffView(view: View): view is StaffView {
+  return view !== 'request' && view !== 'request-status'
+}
+
 function currentView(): View {
-  const name = window.location.hash.replace(/^#\/?/, '') || (window.location.pathname === '/request' ? 'request' : 'overview')
+  const direct = window.location.pathname.slice(1)
+  const name = window.location.hash.replace(/^#\/?/, '') ||
+    (direct === 'request' || direct === 'request-status' ? direct : 'overview')
   return Object.hasOwn(titles, name) ? name as View : 'overview'
 }
 
@@ -67,12 +76,12 @@ function accessibleStaffView(view: StaffView, user: User): StaffView {
 
 function Brand({ sidebar = false, onClick }: { sidebar?: boolean; onClick?: () => void }) {
   return (
-    <a className="brand" href="#/overview" aria-label="RAPID home — Pateros National High School" onClick={onClick}>
+    <a className="brand" href="#/overview" aria-label="SMART home — Pateros National High School" onClick={onClick}>
       {sidebar
         ? <img className="brand-seal" src={schoolSeal} alt="" width={44} height={44} />
-        : <span className="brand-mark" aria-hidden="true"><span /><span /><span /></span>}
+        : <img className="brand-mark" src={smartMark} alt="" width={39} height={39} />}
       <span className="brand-text">
-        {!sidebar && <strong className="brand-wordmark">RAPID<span>.</span></strong>}
+        {/* <strong className="brand-wordmark">SMART<span aria-hidden="true">.</span></strong> */}
         <span className="brand-school">{sidebar ? <>
           <span>Pateros National</span><span>High School</span>
         </> : 'Pateros National High School'}</span>
@@ -81,9 +90,40 @@ function Brand({ sidebar = false, onClick }: { sidebar?: boolean; onClick?: () =
   )
 }
 
-function Entry({ request, onLogin, initialError }: { request: boolean; onLogin: (user: User) => void; initialError: string }) {
+type EntryProps = { view: PublicView | 'login'; onLogin: (user: User) => void; initialError: string }
+
+function Entry(props: EntryProps) {
+  return (
+    <div className={props.view === 'request' ? 'entry-shell' : 'entry-shell entry-shell--login'}>
+      <main className="entry-main">
+        <section className="entry-hero">
+          <div className="hero-grid" aria-hidden="true" />
+          <div className="hero-illustration" aria-hidden="true">
+            <div className="hero-sheet rear"><div /><div /><div /></div>
+            <div className="hero-sheet front"><FileStack size={31} /><span /><span /><span /></div>
+            <div className="hero-sticker"><ShieldCheck size={26} /></div>
+          </div>
+          <div className="entry-copy">
+            <h1>SMART<span aria-hidden="true">.</span></h1>
+            <p>School Forms Management and Automated Records Tracking</p>
+            <div className="entry-theme"><ThemeToggle /></div>
+          </div>
+        </section>
+        <EntryPanel key={props.view} {...props} />
+      </main>
+    </div>
+  )
+}
+
+function EntryPanel({ view, onLogin, initialError }: EntryProps) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(initialError)
+  const [showRequestStatus, setShowRequestStatus] = useState(view === 'request-status')
+
+  function closeRequestStatus() {
+    setShowRequestStatus(false)
+    if (view === 'request-status') window.location.hash = '#/overview'
+  }
 
   async function login(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -98,44 +138,35 @@ function Entry({ request, onLogin, initialError }: { request: boolean; onLogin: 
   }
 
   return (
-    <div className={request ? 'entry-shell' : 'entry-shell entry-shell--login'}>
-      <main className="entry-main">
-        <section className="entry-hero">
-          <div className="hero-grid" aria-hidden="true" />
-          <div className="hero-illustration" aria-hidden="true">
-            <div className="hero-sheet rear"><div /><div /><div /></div>
-            <div className="hero-sheet front"><FileStack size={31} /><span /><span /><span /></div>
-            <div className="hero-sticker"><ShieldCheck size={26} /></div>
-          </div>
-          <div className="entry-copy">
-            {/* <p className="eyebrow"><span className="live-dot" /> Junior high school · Grades 7–10</p> */}
-            <h1>Records Automation and Permanent<br />Instant<br/> Database for <br/> School Forms<span>.</span></h1>
-            {/* <p>Records Automation and Permanent Instant Database for School Forms</p> */}
-          </div>
-        </section>
-        <section className="entry-form panel">
-          <div className="entry-theme"><ThemeToggle /></div>
-          {/* <p className="eyebrow">{request ? 'Records request desk' : 'Staff workspace'}</p> */}
-          <h2>{request ? titles.request : 'Sign in'}</h2>
-          <p className="muted">{request ? 'Submit a request for a Junior High School permanent academic record.' : 'Enter the credentials provided by the school administration.'}</p>
-          {request ? <IntakeForm /> : <form className="login-form" onSubmit={login}>
-            <label>Email address<input name="email" type="email" autoComplete="username" required placeholder="" /></label>
+    <>
+      <section className="entry-form panel">
+        {view === 'request' ? <IntakeForm /> : <>
+          <h2>Sign in</h2>
+          <p className="muted">Enter the credentials provided by the school administration.</p>
+          <form className="login-form" onSubmit={login}>
+            <label>Email address<input name="email" type="email" autoComplete="username" required /></label>
             <label>Password<input name="password" type="password" autoComplete="current-password" maxLength={128} required /></label>
             {error && <p className="notice error" role="alert">{error}</p>}
-            <button className="button primary" disabled={busy} aria-busy={busy}>{busy ? 'Signing in…' : 'Sign in'} <ArrowRight size={17} /></button>
-          </form>}
-          <p className="entry-footer">{request ? 'School staff?' : 'Need a copy of your permanent record?'} <a href={request ? '#/overview' : '#/request'}>{request ? 'Staff sign-in' : 'Submit an SF10 request'} <ArrowUpRight size={14} /></a></p>
-        </section>
-      </main>
-    </div>
+            <button className="button primary" disabled={busy} aria-busy={busy}>{busy ? 'Signing in…' : 'Sign in'} <ArrowRight size={17} aria-hidden="true" /></button>
+          </form>
+        </>}
+        <nav className="entry-footer" aria-label="SF10 requests">
+          {view === 'request'
+            ? <a href="#/overview">Sign-in <ArrowUpRight size={14} aria-hidden="true" /></a>
+            : <a href="#/request">Submit an SF10 request <ArrowUpRight size={14} aria-hidden="true" /></a>}
+          <button type="button" aria-haspopup="dialog" onClick={() => setShowRequestStatus(true)}>
+            Check request status <ArrowUpRight size={14} aria-hidden="true" />
+          </button>
+        </nav>
+      </section>
+      {showRequestStatus && <RequestStatusDialog onClose={closeRequestStatus} />}
+    </>
   )
 }
 
 function Overview({ user, year }: { user: User; year?: Year }) {
   const [sections, setSections] = useState<Section[]>([])
-  const [requests, setRequests] = useState<RequestItem[]>([])
   const [sectionError, setSectionError] = useState('')
-  const [requestError, setRequestError] = useState('')
   const schoolDataAction = year ? "Manage this school year's data"
     : user.role === 'registrar' ? 'Set up school year' : 'Open School Data Management'
   const date = new Intl.DateTimeFormat('en-PH', {
@@ -143,27 +174,14 @@ function Overview({ user, year }: { user: User; year?: Year }) {
   }).format(new Date())
 
   useEffect(() => {
-    if (!year) return
+    if (!year || user.role !== 'adviser') return
     const controller = new AbortController()
     api<Section[]>(`/sections?year_id=${year.id}`, { signal: controller.signal }).then((items) => {
       setSections(items)
       setSectionError('')
     }).catch((issue: Error) => { if (!controller.signal.aborted) setSectionError(issue.message) })
     return () => controller.abort()
-  }, [year])
-
-  useEffect(() => {
-    if (user.role !== 'registrar') return
-    const controller = new AbortController()
-    api<RequestItem[]>('/requests?limit=3', { signal: controller.signal }).then((items) => {
-      if (controller.signal.aborted) return
-      setRequests(items)
-      setRequestError('')
-    }).catch((issue: Error) => {
-      if (!controller.signal.aborted) setRequestError(issue.message)
-    })
-    return () => controller.abort()
-  }, [user.role])
+  }, [year, user.role])
 
   return (
     <>
@@ -184,25 +202,23 @@ function Overview({ user, year }: { user: User; year?: Year }) {
         </div>
       </section>
       <div className="dashboard-stats">
-        <QuickTile icon={<School size={21} />} tone="lavender" title="Class sections" value={year && !sectionError ? String(sections.length) : '—'} description={user.role === 'adviser' ? 'Assigned to you' : 'Across the active school year'} href="#/records" />
-        <QuickTile icon={<GraduationCap size={22} />} tone="peach" title="Grade levels" value="7–10" description="Junior High School" href={user.role === 'registrar' ? '#/setup' : '#/records'} />
-        <QuickTile icon={<CalendarDays size={21} />} tone="mint" title="My Workspace" value="My week" description="Classes, events, and deadlines" href="#/calendar" />
+        <QuickTile icon={<FolderOpen size={21} />} tone="lavender" value="Student Masterlist" description="Browse learner records and class lists" href="#/records" />
+        <QuickTile icon={<FileStack size={21} />} tone="peach" value="Access DepEd Forms" description="Open school forms and reports" href="#/forms" />
+        <QuickTile icon={<CalendarDays size={21} />} tone="mint" value="My week" description="Classes, events, and deadlines" href="#/calendar" />
       </div>
       {sectionError && <p className="notice error" role="alert">{sectionError}</p>}
       <div className="dashboard-panels">
-        <section className="panel dashboard-activity">
-          {user.role === 'registrar' ? <>
-            <div className="panel-heading"><div><h2>Recent SF10 requests</h2></div><a className="button text" href="#/releases">View queue <ArrowUpRight size={15} /></a></div>
-            {requestError ? <p className="notice error" role="alert">{requestError}</p> : requests.length ? <ul className="dashboard-list">
-              {requests.map((item) => <li key={item.id}><span className="tile-icon lavender"><FileStack size={17} /></span><span><strong>{item.full_name}</strong><small>{item.ticket}</small></span><StatusPill status={item.status} /></li>)}
-            </ul> : <div className="empty-state"><FileStack size={24} /><h3>No requests yet</h3><p>Online and staff-logged requests will appear here.</p></div>}
-          </> : <>
+        {user.role === 'registrar' ? <Requests dashboard /> : (
+          <section className="panel dashboard-activity">
             <div className="panel-heading"><div><h2>My class sections</h2><p>Classes assigned to you in the active school year.</p></div><a className="button text" href="#/records">Open records <ArrowUpRight size={15} /></a></div>
             {sections.length ? <ul className="dashboard-list">
-              {sections.map((section) => <li key={section.id}><span className="tile-icon lavender"><School size={17} /></span><span><strong>{section.name}</strong><small>Grade {section.grade_level}</small></span></li>)}
+              {sections.map((section) => <li key={section.id}>
+                <span className="tile-icon lavender"><School size={17} aria-hidden="true" /></span>
+                <span className="dashboard-list-copy"><strong>{section.name}</strong><small>Grade {section.grade_level}</small></span>
+              </li>)}
             </ul> : <div className="empty-state"><School size={24} /><h3>No assigned classes yet</h3><p>The administrator can assign an adviser to a section.</p></div>}
-          </>}
-        </section>
+          </section>
+        )}
         <Suspense fallback={<div className="panel empty-state" role="status"><p>Loading planner…</p></div>}>
           <PlannerPreview />
         </Suspense>
@@ -211,10 +227,10 @@ function Overview({ user, year }: { user: User; year?: Year }) {
   )
 }
 
-function QuickTile({ icon, tone, title, value, description, href }: { icon: ReactNode; tone: string; title: string; value: string; description: string; href: string }) {
+function QuickTile({ icon, tone, title, value, description, href }: { icon: ReactNode; tone: string; title?: string; value: string; description: string; href: string }) {
   return <a className="panel quick-tile" href={href}>
     <span className={`tile-icon ${tone}`}>{icon}</span><ArrowUpRight className="tile-arrow" size={17} />
-    <span className="quick-title">{title}</span><strong>{value}</strong><span className="muted">{description}</span>
+    {title && <span className="quick-title">{title}</span>}<strong>{value}</strong><span className="muted">{description}</span>
   </a>
 }
 
@@ -303,7 +319,7 @@ function StaffDesk({ user, view, onLogout }: { user: User; view: StaffView; onLo
           </Suspense>
         </div>
       </main>
-      <AskRapid key={user.id} role={user.role} />
+      <AskSmart key={user.id} role={user.role} />
     </div>
   )
 }
@@ -315,7 +331,7 @@ export default function App() {
   const [error, setError] = useState('')
 
   const isStaffNavigation = useEffectEvent((nextView: View) => (
-    !!user && view !== 'request' && nextView !== 'request' &&
+    !!user && isStaffView(view) && isStaffView(nextView) &&
     accessibleStaffView(view, user) !== accessibleStaffView(nextView, user)
   ))
 
@@ -377,8 +393,8 @@ export default function App() {
     }
   }, [])
 
-  if (view === 'request') return <Entry key="request" request onLogin={setUser} initialError="" />
+  if (!isStaffView(view)) return <Entry view={view} onLogin={setUser} initialError="" />
   if (loading) return <div className="app-loading" role="status"><Brand /><p>Opening your workspace…</p></div>
-  if (!user) return <Entry key="login" request={false} onLogin={setUser} initialError={error} />
+  if (!user) return <Entry view="login" onLogin={setUser} initialError={error} />
   return <StaffDesk user={user} view={accessibleStaffView(view, user)} onLogout={() => { setSession(null); setUser(null); setError(''); window.location.hash = '#/overview' }} />
 }

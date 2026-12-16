@@ -354,7 +354,7 @@ def test_form_routes_enforce_scope_and_use_locked_history(api):
     assert client.get("/api/forms/sf9/2", headers=outsider).status_code == 404
     assert client.get("/api/forms/sf9/sections/2", headers=outsider).status_code == 404
     current = client.get("/api/forms/sf9/2", headers=adviser)
-    assert current.headers["content-disposition"] == 'attachment; filename="RAPID-SF9.pdf"'
+    assert current.headers["content-disposition"] == 'attachment; filename="SMART-SF9.pdf"'
     assert current.headers["cache-control"] == "no-store"
     assert pdf_text(current.content) == ["Synthetic page 1\nSynthetic Learner\n2025-2026\n84\n"]
     assert client.get("/api/forms/sf9/sections/2", headers=adviser).status_code == 200
@@ -362,6 +362,6 @@ def test_form_routes_enforce_scope_and_use_locked_history(api):
     assert client.get("/api/forms/sf10/000000000001", headers=adviser).status_code == 403
     assert client.get("/api/forms/sf10/sections/2", headers=adviser).status_code == 403
     history = client.get("/api/forms/sf10/000000000001", headers=registrar)
-    assert history.headers["content-disposition"] == 'attachment; filename="RAPID-SF10-JHS.pdf"'
+    assert history.headers["content-disposition"] == 'attachment; filename="SMART-SF10-JHS.pdf"'
     assert pdf_text(history.content) == ["Synthetic page 1\nSynthetic Learner\n2024-2025\n92\n"]
     assert pdf_text(client.get("/api/forms/sf10/sections/2", headers=registrar).content) == pdf_text(history.content)

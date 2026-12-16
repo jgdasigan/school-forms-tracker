@@ -1,12 +1,12 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import type { User } from '../api'
-import { answerRapidQuestion, learnerPrompt, rapidPrompts, type RapidAnswer } from '../askRapid'
+import { answerSmartQuestion, learnerPrompt, smartPrompts, type SmartAnswer } from '../askSmart'
 import { useAnimatedDismiss } from './useAnimatedDismiss'
-import './AskRapid.css'
+import './AskSmart.css'
 
-type Message = { sender: 'user'; text: string } | { sender: 'assistant'; answer: RapidAnswer }
+type Message = { sender: 'user'; text: string } | { sender: 'assistant'; answer: SmartAnswer }
 
-const welcome = 'Hi! I’m Rapid. I can help you find learners, check class sections, and work with grades and school forms. What would you like to know?'
+const welcome = 'Hi! I’m SMART. I can help you find learners, check class sections, and work with grades and school forms. What would you like to know?'
 const icons = {
   bot: 'M12 8V4H8m-4 9H2m20 0h-2M7 8h10a3 3 0 0 1 3 3v6a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3v-6a3 3 0 0 1 3-3ZM9 13v2m6-2v2',
   clear: 'M3 6h18m-2 0v13a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m4 0V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2m-5 4v7m4-7v7',
@@ -24,14 +24,14 @@ function ChatIcon({ name, size = 16 }: { name: keyof typeof icons; size?: number
   )
 }
 
-function Answer({ answer, onOpenSource }: { answer: RapidAnswer; onOpenSource: () => void }) {
+function Answer({ answer, onOpenSource }: { answer: SmartAnswer; onOpenSource: () => void }) {
   return (
     <>
       {answer.title && <strong>{answer.title}</strong>}
-      {answer.text && <p className="rapid-chat-answer-text">{answer.text}</p>}
+      {answer.text && <p className="smart-chat-answer-text">{answer.text}</p>}
       {!!answer.items?.length && <ul>{answer.items.map((item, index) => <li key={index}>{item}</li>)}</ul>}
       {!!answer.links?.length && (
-        <div className="rapid-chat-source-links">
+        <div className="smart-chat-source-links">
           {answer.links.map(({ label, to }) => <a key={to} href={to} onClick={onOpenSource}>{label}</a>)}
         </div>
       )}
@@ -39,7 +39,7 @@ function Answer({ answer, onOpenSource }: { answer: RapidAnswer; onOpenSource: (
   )
 }
 
-export function AskRapid({ role }: { role: User['role'] }) {
+export function AskSmart({ role }: { role: User['role'] }) {
   const panelId = useId()
   const [open, setOpen] = useState(false)
   const [expanded, setExpanded] = useState(false)
@@ -90,7 +90,7 @@ export function AskRapid({ role }: { role: User['role'] }) {
     setSending(true)
     setMessages(current => [...current, { sender: 'user', text: question }])
     try {
-      const answer = await answerRapidQuestion(question, role, controller.signal)
+      const answer = await answerSmartQuestion(question, role, controller.signal)
       if (!controller.signal.aborted) setMessages(current => [...current, { sender: 'assistant', answer }])
     } catch {
       if (!controller.signal.aborted) setMessages(current => [...current, {
@@ -117,16 +117,16 @@ export function AskRapid({ role }: { role: User['role'] }) {
   }
 
   if (!open) return (
-    <button ref={launcherRef} type="button" className="rapid-chat-launcher" onClick={() => setOpen(true)} aria-haspopup="dialog">
+    <button ref={launcherRef} type="button" className="smart-chat-launcher" onClick={() => setOpen(true)} aria-haspopup="dialog">
       <ChatIcon name="bot" size={18} />
-      Ask Rapid
+      Ask SMART
     </button>
   )
 
   return (
     <aside
       ref={panelRef}
-      className={`rapid-chat-panel${expanded ? ' rapid-chat-panel-expanded' : ''}`}
+      className={`smart-chat-panel${expanded ? ' smart-chat-panel-expanded' : ''}`}
       data-closing={closing || undefined}
       inert={closing}
       role="dialog"
@@ -138,48 +138,48 @@ export function AskRapid({ role }: { role: User['role'] }) {
         }
       }}
     >
-      <header className="rapid-chat-header">
-        <div className="rapid-chat-heading">
-          <span className="rapid-chat-avatar"><ChatIcon name="bot" size={18} /></span>
-          <strong id={panelId}>RAPID School Forms Assistant</strong>
+      <header className="smart-chat-header">
+        <div className="smart-chat-heading">
+          <span className="smart-chat-avatar"><ChatIcon name="bot" size={18} /></span>
+          <strong id={panelId}>SMART School Forms Assistant</strong>
         </div>
-        <div className="rapid-chat-header-actions">
-          <button type="button" onClick={clearChat} disabled={sending || messages.length === 0} aria-label="Clear Rapid chat" title="Clear chat">
+        <div className="smart-chat-header-actions">
+          <button type="button" onClick={clearChat} disabled={sending || messages.length === 0} aria-label="Clear SMART chat" title="Clear chat">
             <ChatIcon name="clear" />
           </button>
-          <button type="button" onClick={() => setExpanded(!expanded)} aria-label={expanded ? 'Restore Rapid size' : 'Expand Rapid'} title={expanded ? 'Restore size' : 'Expand'}>
+          <button type="button" onClick={() => setExpanded(!expanded)} aria-label={expanded ? 'Restore SMART size' : 'Expand SMART'} title={expanded ? 'Restore size' : 'Expand'}>
             <ChatIcon name={expanded ? 'restore' : 'expand'} />
           </button>
-          <button type="button" onClick={minimize} aria-label="Minimize Rapid" title="Minimize">
+          <button type="button" onClick={minimize} aria-label="Minimize SMART" title="Minimize">
             <ChatIcon name="minimize" size={18} />
           </button>
         </div>
       </header>
-      <div className="rapid-chat-messages" ref={logRef} role="log" aria-label="Rapid conversation">
-        <div className="rapid-chat-message rapid-chat-message-assistant"><p>{welcome}</p></div>
+      <div className="smart-chat-messages" ref={logRef} role="log" aria-label="SMART conversation">
+        <div className="smart-chat-message smart-chat-message-assistant"><p>{welcome}</p></div>
         {messages.map((message, index) => (
-          <div className={`rapid-chat-message rapid-chat-message-${message.sender}`} key={index}>
+          <div className={`smart-chat-message smart-chat-message-${message.sender}`} key={index}>
             {message.sender === 'assistant' ? <Answer answer={message.answer} onOpenSource={minimize} /> : message.text}
           </div>
         ))}
         {sending && (
-          <div className="rapid-chat-message rapid-chat-message-assistant rapid-chat-typing" role="status" aria-label="Rapid is checking the records">
+          <div className="smart-chat-message smart-chat-message-assistant smart-chat-typing" role="status" aria-label="SMART is checking the records">
             <span /><span /><span />
           </div>
         )}
       </div>
       {messages.length === 0 && (
-        <div className="rapid-chat-suggestions" aria-label="Suggested questions">
-          {rapidPrompts(role).map(prompt => <button type="button" key={prompt} onClick={() => choosePrompt(prompt)}>{prompt}</button>)}
+        <div className="smart-chat-suggestions" aria-label="Suggested questions">
+          {smartPrompts(role).map(prompt => <button type="button" key={prompt} onClick={() => choosePrompt(prompt)}>{prompt}</button>)}
         </div>
       )}
-      <form className="rapid-chat-input" onSubmit={submit}>
-        <input ref={inputRef} value={input} onChange={(event) => setInput(event.target.value)} maxLength={400} placeholder="Ask about school records…" aria-label="Ask Rapid a question" />
+      <form className="smart-chat-input" onSubmit={submit}>
+        <input ref={inputRef} value={input} onChange={(event) => setInput(event.target.value)} maxLength={400} placeholder="Ask about school records…" aria-label="Ask SMART a question" />
         <button type="submit" disabled={!input.trim() || sending} aria-label="Send message" title="Send message">
           <ChatIcon name="send" />
         </button>
       </form>
-      <footer className="rapid-chat-footer">Record lookups stay in RAPID. Verify important information against the source records.</footer>
+      <footer className="smart-chat-footer">Record lookups stay in SMART. Verify important information against the source records.</footer>
     </aside>
   )
 }

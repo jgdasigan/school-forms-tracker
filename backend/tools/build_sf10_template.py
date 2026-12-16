@@ -46,7 +46,7 @@ def scholastic_fields(page, index, offset):
     ):
         yield field(page, f"{prefix}.{suffix}", x, class_y + offset, width, align=align)
 
-    # RAPID terms are not equivalent to this form's four quarters.
+    # SMART terms are not equivalent to this form's four quarters.
     for row, subject in enumerate(SUBJECTS):
         y = filipino_y + offset - row * row_height
         yield field(page, f"{prefix}.subjects_by_key.{subject}.final_grade", final_x, y, 52, align="center")

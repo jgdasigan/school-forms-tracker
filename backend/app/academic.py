@@ -86,7 +86,7 @@ HISTORY_COLUMNS = (
     "general_average", "promotion_eligible", "status",
 )
 FINALIZATION_DESCRIPTION = (
-    "RAPID's default is a provisional local rule, not a DepEd conversion or rounding policy. "
+    "SMART's default is a provisional local rule, not a DepEd conversion or rounding policy. "
     "With no confirmed finals, each recorded subject must have grades in all three terms. "
     "Its final grade is the unweighted mean of those terms. The default general average is "
     "the unweighted mean of subject finals, and default promotion eligibility requires every "

@@ -2,18 +2,23 @@ import secrets
 from datetime import datetime, timezone
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, ConfigDict, StringConstraints, field_serializer
-from sqlalchemy import DateTime, ForeignKey, String, select, update
+from email_validator import EmailNotValidError, validate_email
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
+from pydantic import BaseModel, ConfigDict, StringConstraints, field_serializer, field_validator
+from sqlalchemy import DateTime, ForeignKey, LargeBinary, String, func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from . import academic, forms
 from .auth import User, require_registrar
 from .db import Base, get_db
+from .release_mail import send_status_email, smtp_settings
 
 router = APIRouter(tags=["SF10 releases"])
 Status = Literal["Pending", "Processing", "Ready for Release", "Released", "On Hold"]
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
+REFERENCE_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+LEGACY_REFERENCE_PREFIX = "RPD"
 transitions: dict[str, set[str]] = {
     "Pending": {"Processing", "On Hold"},
     "Processing": {"Ready for Release", "On Hold"},
@@ -54,6 +59,21 @@ class ReleaseEvent(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
+class ReleaseEmailSubscription(Base):
+    __tablename__ = "release_email_subscriptions"
+
+    request_id: Mapped[int] = mapped_column(ForeignKey("release_requests.id", ondelete="CASCADE"), primary_key=True)
+    email: Mapped[str] = mapped_column(String(254))
+
+
+class ReleasedDocument(Base):
+    __tablename__ = "released_sf10_documents"
+
+    request_id: Mapped[int] = mapped_column(ForeignKey("release_requests.id", ondelete="CASCADE"), primary_key=True)
+    access_code: Mapped[str] = mapped_column(String(22))
+    pdf: Mapped[bytes] = mapped_column(LargeBinary)
+
+
 class Intake(BaseModel):
     lrn: Annotated[str, StringConstraints(pattern=r"^[0-9]{12}$")]
     full_name: Text
@@ -61,6 +81,20 @@ class Intake(BaseModel):
     purpose: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
     receiving_school: Text
     level_requested: Literal["JHS"] = "JHS"
+
+
+class PublicIntake(Intake):
+    email: Annotated[str, StringConstraints(strip_whitespace=True, max_length=254)] | None = None
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, value: str | None) -> str | None:
+        if not value:
+            return None
+        try:
+            return validate_email(value, check_deliverability=False).normalized
+        except EmailNotValidError:
+            raise ValueError("Enter a valid email address.") from None
 
 
 class StaffIntake(Intake):
@@ -77,25 +111,55 @@ class Receipt(BaseModel):
     status: Status
 
 
+class StatusLookup(BaseModel):
+    ticket: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=24)]
+
+
+class DownloadLookup(StatusLookup):
+    access_code: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
+
+
+class ReleaseDelivery(BaseModel):
+    access_code: str
+
+
+class IntakeOptions(BaseModel):
+    email_updates: bool
+
+
 def utc_timestamp(value: datetime | None) -> str | None:
     if value is None:
         return None
     return (value if value.tzinfo else value.replace(tzinfo=timezone.utc)).isoformat()
 
 
-class RequestView(Intake, Receipt):
-    model_config = ConfigDict(from_attributes=True)
-
-    id: int
-    source: str
+class RequestProgress(Receipt):
     created_at: datetime
     released_at: datetime | None
-    releasing_staff: str | None
-    recipient: str | None
 
     @field_serializer("created_at", "released_at")
     def serialize_time(self, value: datetime | None):
         return utc_timestamp(value)
+
+
+class PublicRequestDetails(RequestProgress):
+    lrn_last_four: str
+    masked_student_name: str
+    last_updated_at: datetime
+    pdf_available: bool
+
+    @field_serializer("last_updated_at")
+    def serialize_last_update(self, value: datetime):
+        return utc_timestamp(value)
+
+
+class RequestView(Intake, RequestProgress):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    source: str
+    releasing_staff: str | None
+    recipient: str | None
 
 
 class EventView(BaseModel):
@@ -121,30 +185,113 @@ class ReleaseAuditView(BaseModel):
         return utc_timestamp(value)
 
 
-def record_intake(db: Session, data: Intake, source: str, user: User | None = None) -> ReleaseRequest:
+def new_reference() -> str:
+    while True:
+        characters = "".join(secrets.choice(REFERENCE_ALPHABET) for _ in range(8))
+        prefix = characters[:3]
+        # Reserve RPD so older references can still use their original length in the lookup.
+        if prefix != LEGACY_REFERENCE_PREFIX:
+            return f"{prefix}-{characters[3:]}"
+
+
+def record_intake(
+    db: Session, data: Intake, source: str, user: User | None = None, *, email: str | None = None,
+) -> ReleaseRequest:
     start, end = map(int, data.last_school_year.split("-"))
     if start < 1900 or end != start + 1:
         raise HTTPException(422, "Last school year must contain consecutive years, such as 2025-2026.")
     now = datetime.now(timezone.utc)
-    entry = ReleaseRequest(
-        **data.model_dump(exclude={"source"}), ticket=f"RPD-{secrets.token_hex(7).upper()}",
-        source=source, status="Pending", created_at=now,
-    )
-    db.add(entry)
-    db.flush()
+    fields = data.model_dump(exclude={"source", "email"})
+    for _ in range(5):
+        ticket = new_reference()
+        entry = ReleaseRequest(**fields, ticket=ticket, source=source, status="Pending", created_at=now)
+        db.add(entry)
+        try:
+            db.flush()
+        except IntegrityError:
+            db.rollback()
+            if db.scalar(select(ReleaseRequest.id).where(ReleaseRequest.ticket == ticket)) is None:
+                raise
+        else:
+            break
+    else:
+        raise HTTPException(503, "Could not assign a reference number. Please try again.")
+
     db.add(ReleaseEvent(
         request_id=entry.id, status="Pending", created_at=now,
         staff_id=user.id if user else None, staff_name=user.name if user else None,
     ))
+    if email:
+        db.add(ReleaseEmailSubscription(request_id=entry.id, email=email))
     db.commit()
     db.refresh(entry)
     return entry
 
 
 @router.post("/public/requests", response_model=Receipt, status_code=201)
-def public_intake(data: Intake, db: Annotated[Session, Depends(get_db)]):
-    entry = record_intake(db, data, "Online")
+def public_intake(data: PublicIntake, db: Annotated[Session, Depends(get_db)]):
+    if data.email and smtp_settings() is None:
+        raise HTTPException(422, "Email updates are unavailable. Remove the email address to submit your request.")
+    entry = record_intake(db, data, "Online", email=data.email)
     return {"ticket": entry.ticket, "status": entry.status}
+
+
+@router.get("/public/requests/options", response_model=IntakeOptions)
+def public_intake_options():
+    return {"email_updates": smtp_settings() is not None}
+
+
+def mask_student_name(full_name: str) -> str:
+    masked_parts = []
+    for part in full_name.split():
+        letters = [character for character in part if character.isalpha()]
+        initial = letters[0] if len(letters) > 1 else ""
+        masked_parts.append(f"{initial}•••")
+    return " ".join(masked_parts)
+
+
+@router.post("/public/requests/status", response_model=PublicRequestDetails)
+def public_request_status(data: StatusLookup, db: Annotated[Session, Depends(get_db)]):
+    latest_event_time = select(func.max(ReleaseEvent.created_at)).where(
+        ReleaseEvent.request_id == ReleaseRequest.id,
+    ).scalar_subquery()
+    has_pdf = select(ReleasedDocument.request_id).where(ReleasedDocument.request_id == ReleaseRequest.id).exists()
+    details = db.execute(select(
+        ReleaseRequest.ticket, ReleaseRequest.status, ReleaseRequest.created_at, ReleaseRequest.released_at,
+        func.substr(ReleaseRequest.lrn, 9, 4).label("lrn_last_four"), ReleaseRequest.full_name,
+        latest_event_time.label("latest_event_at"), has_pdf.label("pdf_available"),
+    ).where(ReleaseRequest.ticket == data.ticket.upper())).one_or_none()
+    if details is None:
+        raise HTTPException(404, "No request matches that reference number. Check it and try again.")
+    return PublicRequestDetails(
+        ticket=details.ticket,
+        status=details.status,
+        created_at=details.created_at,
+        released_at=details.released_at,
+        lrn_last_four=details.lrn_last_four,
+        masked_student_name=mask_student_name(details.full_name),
+        last_updated_at=details.latest_event_at or details.released_at or details.created_at,
+        pdf_available=details.status == "Released" and details.pdf_available,
+    )
+
+
+def released_pdf(pdf: bytes, ticket: str) -> forms.PdfResponse:
+    return forms.PdfResponse(pdf, headers={"Content-Disposition": f'attachment; filename="SF10-{ticket}.pdf"'})
+
+
+@router.post("/public/requests/pdf", response_class=forms.PdfResponse, response_model=None)
+def public_request_pdf(data: DownloadLookup, db: Annotated[Session, Depends(get_db)]):
+    ticket = data.ticket.upper()
+    document = db.execute(
+        select(ReleasedDocument.request_id, ReleasedDocument.access_code).join(ReleaseRequest)
+        .where(ReleaseRequest.ticket == ticket, ReleaseRequest.status == "Released")
+    ).one_or_none()
+    if document is None or not secrets.compare_digest(document.access_code.encode(), data.access_code.encode()):
+        raise HTTPException(404, "No released SF10 matches that reference and download code. Check the code and try again.")
+    pdf = db.scalar(select(ReleasedDocument.pdf).where(ReleasedDocument.request_id == document.request_id))
+    if pdf is None:
+        raise HTTPException(404, "The released SF10 is no longer available.")
+    return released_pdf(pdf, ticket)
 
 
 @router.post("/requests", response_model=RequestView, status_code=201)
@@ -217,16 +364,72 @@ def request_pdf(
     entry = db.get(ReleaseRequest, request_id)
     if entry is None:
         raise HTTPException(404, "Request not found.")
+    if entry.status == "Released":
+        pdf = db.scalar(select(ReleasedDocument.pdf).where(ReleasedDocument.request_id == request_id))
+        if pdf is not None:
+            return released_pdf(pdf, entry.ticket)
+    return draft_request_pdf(db, entry)
+
+
+def draft_request_pdf(db: Session, entry: ReleaseRequest):
     student = db.get(academic.Student, entry.lrn)
-    if student and " ".join(entry.full_name.casefold().split()) != student.full_name.casefold():
+    if student and " ".join(entry.full_name.casefold().split()) != " ".join(student.full_name.casefold().split()):
         raise HTTPException(409, "The request name does not match the learner record. Verify the request before printing.")
     return forms.sf10_document(db, entry.lrn, review_year=entry.last_school_year)
+
+
+def new_released_document(db: Session, entry: ReleaseRequest) -> ReleasedDocument:
+    return ReleasedDocument(
+        request_id=entry.id, access_code=secrets.token_urlsafe(16), pdf=bytes(draft_request_pdf(db, entry).body),
+    )
+
+
+@router.get("/requests/{request_id}/delivery", response_model=ReleaseDelivery | None)
+def get_release_delivery(
+    request_id: int,
+    db: Annotated[Session, Depends(get_db)],
+    _user: Annotated[User, Depends(require_registrar)],
+):
+    entry = db.get(ReleaseRequest, request_id)
+    if entry is None:
+        raise HTTPException(404, "Request not found.")
+    if entry.status != "Released":
+        return None
+    code = db.scalar(select(ReleasedDocument.access_code).where(ReleasedDocument.request_id == request_id))
+    return ReleaseDelivery(access_code=code) if code is not None else None
+
+
+@router.post("/requests/{request_id}/delivery", response_model=ReleaseDelivery)
+def publish_legacy_release(
+    request_id: int,
+    db: Annotated[Session, Depends(get_db)],
+    user: Annotated[User, Depends(require_registrar)],
+):
+    existing = get_release_delivery(request_id, db, user)
+    if existing is not None:
+        return existing
+    entry = db.get(ReleaseRequest, request_id)
+    if entry.status != "Released":
+        raise HTTPException(409, "Release the request before publishing its SF10.")
+    document = new_released_document(db, entry)
+    code = document.access_code
+    db.add(document)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        existing = get_release_delivery(request_id, db, user)
+        if existing is None:
+            raise
+        return existing
+    return ReleaseDelivery(access_code=code)
 
 
 @router.patch("/requests/{request_id}", response_model=RequestView)
 def change_status(
     request_id: int,
     data: StatusUpdate,
+    background_tasks: BackgroundTasks,
     db: Annotated[Session, Depends(get_db)],
     user: Annotated[User, Depends(require_registrar)],
 ):
@@ -239,9 +442,11 @@ def change_status(
         raise HTTPException(409, f"Cannot move from {entry.status} to {data.status}.")
     now = datetime.now(timezone.utc)
     values = {"status": data.status}
+    document = None
     if data.status == "Released":
         if not data.recipient:
             raise HTTPException(422, "Enter the recipient before recording a release.")
+        document = new_released_document(db, entry)
         values.update(released_at=now, released_by=user.id, releasing_staff=user.name, recipient=data.recipient)
     changed = db.execute(
         update(ReleaseRequest)
@@ -251,7 +456,14 @@ def change_status(
     if changed.rowcount != 1:
         db.rollback()
         raise HTTPException(409, "This request was updated by another staff member. Refresh the queue.")
+    if document is not None:
+        db.add(document)
     db.add(ReleaseEvent(request_id=request_id, staff_id=user.id, staff_name=user.name, status=data.status, created_at=now))
+    settings = smtp_settings()
+    subscription = db.get(ReleaseEmailSubscription, request_id) if settings else None
+    address = subscription.email if subscription else None
     db.commit()
     db.refresh(entry)
+    if settings and address:
+        background_tasks.add_task(send_status_email, settings, address, entry.ticket, data.status)
     return entry

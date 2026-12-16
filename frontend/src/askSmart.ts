@@ -1,6 +1,6 @@
 import { api, type User } from './api'
 
-export type RapidAnswer = {
+export type SmartAnswer = {
   title?: string
   text?: string
   items?: string[]
@@ -19,7 +19,7 @@ const links = {
 }
 
 export const learnerPrompt = 'Find learner'
-export const rapidPrompts = (role: User['role']) => [
+export const smartPrompts = (role: User['role']) => [
   'Summarize class sections',
   'How do I generate an SF9?',
   learnerPrompt,
@@ -32,7 +32,7 @@ type Section = { grade_level: number; name: string }
 
 const dateFormat = new Intl.DateTimeFormat('en-PH', { dateStyle: 'medium', timeZone: 'UTC' })
 
-async function findLearner(query: string, signal: AbortSignal): Promise<RapidAnswer> {
+async function findLearner(query: string, signal: AbortSignal): Promise<SmartAnswer> {
   if (!query) return { text: 'Type “Find learner” followed by a name or 12-digit LRN.', links: [links.records] }
   if (/^[\d\s-]+$/.test(query) && !/^[0-9]{12}$/.test(query)) return { text: 'Enter the complete 12-digit LRN with no spaces or dashes.' }
   if (query.length > 160) return { text: 'Try a shorter learner name or enter the 12-digit LRN.' }
@@ -48,7 +48,7 @@ async function findLearner(query: string, signal: AbortSignal): Promise<RapidAns
   }
 }
 
-async function summarizeSections(admin: boolean, signal: AbortSignal): Promise<RapidAnswer> {
+async function summarizeSections(admin: boolean, signal: AbortSignal): Promise<SmartAnswer> {
   const years = await api<Year[]>('/years', { signal })
   const year = years.find(item => item.active)
   if (!year) return {
@@ -70,7 +70,7 @@ async function summarizeSections(admin: boolean, signal: AbortSignal): Promise<R
   }
 }
 
-export async function answerRapidQuestion(question: string, role: User['role'], signal: AbortSignal): Promise<RapidAnswer> {
+export async function answerSmartQuestion(question: string, role: User['role'], signal: AbortSignal): Promise<SmartAnswer> {
   const text = question.trim()
   const admin = role === 'registrar'
   const lookup = /^(?:find|look up|search for)\s+(?:a\s+)?(?:learner|student|lrn)(?:[\s:]+(.*))?$/i.exec(text)
@@ -90,13 +90,13 @@ export async function answerRapidQuestion(question: string, role: User['role'], 
     }
     return {
       title: 'Generate an SF10 permanent record',
-      text: 'RAPID includes the front-and-back SF10-JHS template. Once the learner has locked grades, download the form from DepEd Forms or generate it from an SF10 request ticket.',
+      text: 'SMART includes the front-and-back SF10-JHS template. Once the learner has locked grades, download the form from DepEd Forms or generate it from an SF10 request ticket.',
       links: [links.forms, links.releases],
     }
   }
   if (/\bsf9\b/i.test(text)) return {
     title: 'Generate an SF9 report card',
-    text: 'Open DepEd Forms and select the school year and section. Choose SF9 for one learner or download the whole section. The PDF uses the student and grade data saved in RAPID.',
+    text: 'Open DepEd Forms and select the school year and section. Choose SF9 for one learner or download the whole section. The PDF uses the student and grade data saved in SMART.',
     links: [links.forms, links.grades],
   }
   if (/\b(?:sections?|classes|academic year|school year)\b/i.test(text) && !/\b(?:create|set up|activate|assign)\b/i.test(text)) {
@@ -116,7 +116,7 @@ export async function answerRapidQuestion(question: string, role: User['role'], 
     ? { text: 'Open Promotion & Sectioning, review the learner’s final grades, and choose Lock final grades. Type “confirm” to lock the record before assigning the next section.', links: [links.promotion] }
     : { text: 'An Administrator reviews and locks final grades in Promotion & Sectioning. You can check your grade submissions in Grade Management.', links: [links.grades] }
   if (/\b(?:masterlists?|rosters?)\b/i.test(text)) return {
-    text: 'Choose Upload masterlist in Student Masterlist, select the year and section, then upload an Excel file. RAPID uses the learner’s 12-digit LRN to match existing profiles.',
+    text: 'Choose Upload masterlist in Student Masterlist, select the year and section, then upload an Excel file. SMART uses the learner’s 12-digit LRN to match existing profiles.',
     links: [links.records],
   }
   if (/\b(?:grades?|sf2|attendance|terms?)\b/i.test(text)) return {
@@ -127,5 +127,5 @@ export async function answerRapidQuestion(question: string, role: User['role'], 
     text: 'Use School Data Management to set up or activate an academic year, create sections, and assign advisers.',
     links: [links.setup],
   }
-  return { text: 'I can look up learners, summarize class sections, and help with grades, school forms, or your planner. Try one of these:', items: rapidPrompts(role) }
+  return { text: 'I can look up learners, summarize class sections, and help with grades, school forms, or your planner. Try one of these:', items: smartPrompts(role) }
 }

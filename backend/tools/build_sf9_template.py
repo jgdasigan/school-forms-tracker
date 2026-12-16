@@ -113,7 +113,7 @@ def locate_markers(marked_pdf: Path) -> dict[str, tuple[float, float, float]]:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Build the blank RAPID SF9 PDF and field mapping.")
+    parser = argparse.ArgumentParser(description="Build the blank SMART SF9 PDF and field mapping.")
     parser.add_argument("workbook", type=Path)
     source = parser.parse_args().workbook
     sys.path.insert(0, str(BACKEND))

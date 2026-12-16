@@ -173,7 +173,15 @@
   min-width: 0;
 }
 
+.rr-page--setup {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+}
+
 .rr-setup-grid {
+  width: min(100%, 56rem);
+  margin: auto;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   grid-auto-rows: 1fr;
 }

@@ -55,7 +55,7 @@ async function request(path: string, options?: RequestInit) {
     response = await fetch(`${prefix}${path}`, { ...options, headers, cache: 'no-store' })
   } catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') throw error
-    throw new Error('RAPID could not connect. Check your connection and try again.')
+    throw new Error('SMART could not connect. Check your connection and try again.')
   }
   if (!response.ok) {
     const body = await response.json().catch(() => null)
@@ -77,8 +77,8 @@ export async function apiBlob(path: string, options?: RequestInit): Promise<Blob
   return (await request(path, options)).blob()
 }
 
-export async function download(path: string, filename: string): Promise<void> {
-  downloadBlob(await apiBlob(path), filename)
+export async function download(path: string, filename: string, options?: RequestInit): Promise<void> {
+  downloadBlob(await apiBlob(path, options), filename)
 }
 
 export function downloadBlob(blob: Blob, filename: string) {
