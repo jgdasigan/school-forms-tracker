@@ -5,27 +5,24 @@ import {
   FileStack, FolderOpen, GraduationCap, House, ListChecks, LogOut,
   Menu, PanelLeftClose, School,
 } from 'lucide-react'
-import { api, hasSession, setSession, staffRoleLabels, type LoginResult, type User } from './api'
+import { api, hasSession, setSession, staffRoleLabels, usesCognito, type LoginResult, type User } from './api'
 import schoolSeal from './assets/pnhs-seal.png'
 import smartMark from './assets/smart-mark.svg'
 import { AskSmart } from './components/AskSmart'
 import { EntryLayout } from './components/EntryLayout'
 import { ThemeToggle } from './components/ThemeToggle'
-import { AwsSchoolYears, type SchoolYear as Year } from './components/AwsSchoolYears'
 import { IntakeForm, ReleaseAudit, Requests, RequestStatusDialog } from './Requests'
 
 const Planner = lazy(() => import('./Planner').then(module => ({ default: module.Planner })))
 const PlannerPreview = lazy(() => import('./Planner').then(module => ({ default: module.PlannerPreview })))
 const Records = lazy(() => import('./Records').then(module => ({ default: module.Records })))
 const CognitoWorkspace = lazy(() => import('./components/CognitoPilot'))
-const isCognitoWorkspace = Boolean(
-  import.meta.env.VITE_COGNITO_USER_POOL_ID || import.meta.env.VITE_COGNITO_CLIENT_ID || import.meta.env.VITE_COGNITO_ISSUER,
-)
 
 type PublicView = 'request' | 'request-status'
 type StaffView = 'overview' | 'records' | 'setup' | 'promotion' | 'grades' | 'forms' | 'releases' | 'audit' | 'calendar' | 'tasks'
 type View = StaffView | PublicView
 type Section = { id: number; name: string; grade_level: number }
+type Year = { id: number; name: string; active: boolean }
 const titles: Record<View, string> = {
   overview: 'Dashboard',
   records: 'Student Masterlist',
@@ -96,7 +93,7 @@ function Brand({ sidebar = false, onClick }: { sidebar?: boolean; onClick?: () =
   )
 }
 
-type EntryProps = { view: PublicView | 'login'; onLogin: (user: User) => void; initialError: string }
+type EntryProps = { view: PublicView | 'login'; onLogin?: (user: User) => void; initialError: string }
 
 function Entry(props: EntryProps) {
   return (
@@ -124,14 +121,17 @@ function EntryPanel({ view, onLogin, initialError }: EntryProps) {
     try {
       const result = await api<LoginResult>('/auth/login', { method: 'POST', body: JSON.stringify(data) })
       setSession(result.token)
-      onLogin(result.user)
+      onLogin?.(result.user)
     } catch (issue) { setError((issue as Error).message) } finally { setBusy(false) }
   }
 
   return (
     <>
       <section className="entry-form panel">
-        {view === 'request' ? <IntakeForm /> : <>
+        {view === 'request' ? <IntakeForm /> : usesCognito ? <>
+          <h2>Check request status</h2>
+          <p className="muted">Use your reference number to check the progress of a request.</p>
+        </> : <>
           <h2>Sign in</h2>
           <p className="muted">Enter the credentials provided by the school administration.</p>
           <form className="login-form" onSubmit={login}>
@@ -142,7 +142,7 @@ function EntryPanel({ view, onLogin, initialError }: EntryProps) {
           </form>
         </>}
         <nav className="entry-footer" aria-label="SF10 requests">
-          {view === 'request'
+          {view === 'request' || (usesCognito && view === 'request-status')
             ? <a href="#/overview">Sign-in <ArrowUpRight size={14} aria-hidden="true" /></a>
             : <a href="#/request">Submit an SF10 request <ArrowUpRight size={14} aria-hidden="true" /></a>}
           <button type="button" aria-haspopup="dialog" onClick={() => setShowRequestStatus(true)}>
@@ -155,12 +155,12 @@ function EntryPanel({ view, onLogin, initialError }: EntryProps) {
   )
 }
 
-function Overview({ user, year, aws }: { user: User; year?: Year; aws: boolean }) {
+function Overview({ user, year }: { user: User; year?: Year }) {
   const [sections, setSections] = useState<Section[]>([])
   const [sectionError, setSectionError] = useState('')
   const schoolDataAction = year ? "Manage this school year's data"
     : user.role === 'registrar' ? 'Set up school year' : 'Open School Data Management'
-  const noActiveYear = aws ? 'No school year is active yet.' : user.role === 'registrar'
+  const noActiveYear = user.role === 'registrar'
     ? 'Create a school year to start organizing sections and student records.'
     : 'Your assigned classes will appear once the administrator activates a school year.'
   const date = new Intl.DateTimeFormat('en-PH', {
@@ -168,14 +168,14 @@ function Overview({ user, year, aws }: { user: User; year?: Year; aws: boolean }
   }).format(new Date())
 
   useEffect(() => {
-    if (aws || !year || user.role !== 'adviser') return
+    if (!year || user.role !== 'adviser') return
     const controller = new AbortController()
     api<Section[]>(`/sections?year_id=${year.id}`, { signal: controller.signal }).then((items) => {
       setSections(items)
       setSectionError('')
     }).catch((issue: Error) => { if (!controller.signal.aborted) setSectionError(issue.message) })
     return () => controller.abort()
-  }, [aws, year, user.role])
+  }, [year, user.role])
 
   return (
     <>
@@ -195,11 +195,6 @@ function Overview({ user, year, aws }: { user: User; year?: Year; aws: boolean }
           <span className="art-sparkle">✦</span>
         </div>
       </section>
-      {aws ? (
-        <nav className="dashboard-stats" aria-label="Dashboard shortcuts">
-          <QuickTile icon={<School size={19} />} tone="lavender" title="School years" description="Open School Data Management" href="#/setup" />
-        </nav>
-      ) : <>
       <nav className="dashboard-stats" aria-label="Dashboard shortcuts">
         <QuickTile icon={<FolderOpen size={19} />} tone="lavender" title="Student masterlist" description="Learner records and class lists" href="#/records" />
         <QuickTile icon={<FileStack size={19} />} tone="peach" title="Access DepEd forms" description="School forms and reports" href="#/forms" />
@@ -222,7 +217,6 @@ function Overview({ user, year, aws }: { user: User; year?: Year; aws: boolean }
           <PlannerPreview />
         </Suspense>
       </div>
-      </>}
     </>
   )
 }
@@ -237,21 +231,19 @@ function QuickTile({ icon, tone, title, description, href }: {
   </a>
 }
 
-function StaffDesk({ user, view, query, onLogout, awsRequest }: {
+function StaffDesk({ user, view, query, onLogout }: {
   user: User
   view: StaffView
   query: string
   onLogout: () => void | Promise<void>
-  awsRequest?: typeof api
 }) {
   const [years, setYears] = useState<Year[]>([])
   const [error, setError] = useState('')
   const [menu, setMenu] = useState(false)
   const [revision, setRevision] = useState(0)
-  const activeYear = years.find((year) => year.active ?? year.is_active)
+  const activeYear = years.find((year) => year.active)
   const role = staffRoleLabels[user.role]
   const initials = user.name.split(/\s+/).slice(0, 2).map((part) => part[0]).join('').toUpperCase()
-  const load = awsRequest ?? api
 
   function navLinks(links: readonly { view: StaffView; icon: typeof School }[]) {
     return links.filter(link => accessibleStaffView(link.view, user) === link.view).map(({ icon: Icon, view: target }) => (
@@ -263,16 +255,16 @@ function StaffDesk({ user, view, query, onLogout, awsRequest }: {
 
   useEffect(() => {
     const controller = new AbortController()
-    load<Year[]>('/years', { signal: controller.signal }).then((result) => {
+    api<Year[]>('/years', { signal: controller.signal }).then((result) => {
       setYears(result)
       setError('')
     }).catch((issue: Error) => { if (!controller.signal.aborted) setError(issue.message) })
     return () => controller.abort()
-  }, [load, revision])
+  }, [revision])
 
   async function logout() {
     try {
-      if (!awsRequest) await api('/auth/logout', { method: 'POST' })
+      if (!usesCognito) await api('/auth/logout', { method: 'POST' })
       await onLogout()
     } catch (issue) { setError((issue as Error).message) }
   }
@@ -285,21 +277,19 @@ function StaffDesk({ user, view, query, onLogout, awsRequest }: {
           <button className="icon-button mobile-nav" aria-label="Close navigation" onClick={() => setMenu(false)}><PanelLeftClose size={20} /></button>
         </div>
         <nav aria-label="Staff workspace" onClick={() => setMenu(false)}>
-          <div className="nav-standalone">{navLinks([{ view: 'overview', icon: House }, ...(awsRequest ? [] : registrarLinks)])}</div>
+          <div className="nav-standalone">{navLinks([{ view: 'overview', icon: House }, ...registrarLinks])}</div>
           <div className="nav-group" role="group" aria-labelledby="nav-management">
             <p className="nav-caption" id="nav-management">School &amp; Student Management</p>
-            {navLinks(awsRequest ? managementLinks.filter(link => link.view === 'setup') : managementLinks)}
+            {navLinks(managementLinks)}
           </div>
-          {!awsRequest && <>
-            <div className="nav-group" role="group" aria-labelledby="nav-academic">
-              <p className="nav-caption" id="nav-academic">Academic Records</p>
-              {navLinks(academicLinks)}
-            </div>
-            <div className="nav-group" role="group" aria-labelledby="nav-planner">
-              <p className="nav-caption" id="nav-planner">My Workspace</p>
-              {navLinks(plannerLinks)}
-            </div>
-          </>}
+          <div className="nav-group" role="group" aria-labelledby="nav-academic">
+            <p className="nav-caption" id="nav-academic">Academic Records</p>
+            {navLinks(academicLinks)}
+          </div>
+          <div className="nav-group" role="group" aria-labelledby="nav-planner">
+            <p className="nav-caption" id="nav-planner">My Workspace</p>
+            {navLinks(plannerLinks)}
+          </div>
         </nav>
         <div className="sidebar-bottom">
           <div className="sidebar-theme"><ThemeToggle /></div>
@@ -323,19 +313,15 @@ function StaffDesk({ user, view, query, onLogout, awsRequest }: {
         {error && <p className="notice error" role="alert">{error}</p>}
         <div className="workspace-view" key={view}>
           <Suspense fallback={<div className="empty-state" role="status"><p>Loading workspace…</p></div>}>
-            {view === 'overview' && <Overview user={user} year={activeYear} aws={Boolean(awsRequest)} />}
-            {awsRequest ? view === 'setup' && (
-              <AwsSchoolYears user={user} years={years} request={awsRequest} onChange={() => setRevision((value) => value + 1)} />
-            ) : <>
-              {isRecordView(view) && <Records user={user} view={view} yearId={activeYear?.id} onChange={() => setRevision((value) => value + 1)} />}
-              {view === 'releases' && <Requests key={query} initialQuery={query} />}
-              {view === 'audit' && <ReleaseAudit />}
-              {(view === 'calendar' || view === 'tasks') && <Planner view={view} />}
-            </>}
+            {view === 'overview' && <Overview user={user} year={activeYear} />}
+            {isRecordView(view) && <Records user={user} view={view} yearId={activeYear?.id} onChange={() => setRevision((value) => value + 1)} />}
+            {view === 'releases' && <Requests key={query} initialQuery={query} />}
+            {view === 'audit' && <ReleaseAudit />}
+            {(view === 'calendar' || view === 'tasks') && <Planner view={view} />}
           </Suspense>
         </div>
       </main>
-      {!awsRequest && <AskSmart key={user.id} role={user.role} />}
+      <AskSmart key={user.id} role={user.role} />
     </div>
   )
 }
@@ -415,29 +401,24 @@ function SchoolApp() {
   return <StaffDesk user={user} view={accessibleStaffView(view, user)} query={query} onLogout={() => { setSession(null); setUser(null); setError(''); window.location.hash = '#/overview' }} />
 }
 
-function cloudView(): 'overview' | 'setup' {
-  return currentRoute().view === 'setup' ? 'setup' : 'overview'
-}
-
-function CloudDesk({ user, onLogout, request }: {
-  user: User
-  onLogout: () => Promise<void>
-  request: typeof api
-}) {
-  const [view, setView] = useState(cloudView)
+function CognitoSchoolApp() {
+  const [{ view, query }, setRoute] = useState(currentRoute)
   useEffect(() => {
-    function syncView() { setView(cloudView()) }
+    function syncView() { setRoute(currentRoute()) }
     window.addEventListener('hashchange', syncView)
     return () => window.removeEventListener('hashchange', syncView)
   }, [])
-  return <StaffDesk user={user} view={view} query="" awsRequest={request} onLogout={onLogout} />
+  if (!isStaffView(view)) return <Entry view={view} initialError="" />
+  return <CognitoWorkspace>{(user, onLogout) => (
+    <StaffDesk user={user} view={accessibleStaffView(view, user)} query={query} onLogout={onLogout} />
+  )}</CognitoWorkspace>
 }
 
 export default function App() {
-  if (!isCognitoWorkspace) return <SchoolApp />
+  if (!usesCognito) return <SchoolApp />
   return (
     <Suspense fallback={<div className="app-loading" role="status"><Brand /><p>Opening school sign-in…</p></div>}>
-      <CognitoWorkspace>{(user, onLogout, request) => <CloudDesk user={user} onLogout={onLogout} request={request} />}</CognitoWorkspace>
+      <CognitoSchoolApp />
     </Suspense>
   )
 }

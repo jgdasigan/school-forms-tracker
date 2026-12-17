@@ -5,7 +5,7 @@ frontend_origins = []
 # After creating Amplify, add its exact origin, without a trailing slash.
 # frontend_origins = ["https://main.example.amplifyapp.com"]
 
-# After creating Cognito, uncomment to enable the authenticated health check.
+# After creating Cognito, uncomment to enable the authenticated workspace.
 # cognito = {
 #   user_pool_id  = "ap-southeast-1_Example"
 #   app_client_id = "exampleclientid"

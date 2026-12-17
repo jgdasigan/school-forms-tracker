@@ -31,7 +31,7 @@ function installBrowser(t) {
   }
   const globals = ['window', 'sessionStorage'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)])
   Object.defineProperties(globalThis, {
-    window: { configurable: true, value: { sessionStorage: storage } },
+    window: { configurable: true, value: Object.assign(new EventTarget(), { sessionStorage: storage }) },
     sessionStorage: { configurable: true, value: storage },
   })
   t.mock.method(globalThis, 'fetch')
@@ -61,6 +61,28 @@ test('first-login password change allows the Cognito access token to open the st
       assert.equal(request.headers.get('Authorization'), `Bearer ${accessToken}`)
       requests.push('staff-profile')
       return Response.json(profile)
+    }
+    if (request.url === `${apiUrl}/api/transfers`) {
+      assert.equal(request.headers.get('Authorization'), `Bearer ${accessToken}`)
+      assert.deepEqual(await request.json(), {
+        purpose: 'spreadsheet', filename: 'grades.xlsx', content_type: 'application/octet-stream', size: 8,
+      })
+      requests.push('new-upload')
+      return Response.json({ url: 'https://files.example', fields: { key: 'uploads/signed' }, upload_id: 'signed' })
+    }
+    if (request.url === 'https://files.example/') {
+      assert.equal(request.headers.get('Authorization'), null)
+      const body = await request.formData()
+      assert.equal(body.get('key'), 'uploads/signed')
+      assert.equal(await body.get('file').text(), 'workbook')
+      requests.push('upload-to-s3')
+      return new Response(null, { status: 204 })
+    }
+    if (request.url === `${apiUrl}/api/sections/1/grades/import?term=1`) {
+      assert.equal(request.headers.get('Authorization'), `Bearer ${accessToken}`)
+      assert.equal((await request.formData()).get('file'), 'signed')
+      requests.push('import-grades')
+      return Response.json({ updated: 1 })
     }
     assert.equal(new URL(request.url).origin, endpoint)
     const operation = request.headers.get('x-amz-target')
@@ -105,7 +127,7 @@ test('first-login password change allows the Cognito access token to open the st
   })
 
   const cognito = await vite.ssrLoadModule('/src/lib/cognito.ts')
-  const { setSession } = await vite.ssrLoadModule('/src/api.ts')
+  const { api, setSession } = await vite.ssrLoadModule('/src/api.ts')
   setSession('local-session-token')
   t.after(() => setSession(null))
   await assert.rejects(cognito.cognitoApi('/auth/me'), cognito.CognitoSessionMissing)
@@ -118,9 +140,16 @@ test('first-login password change allows the Cognito access token to open the st
   })
   assert.equal(await cognito.loadCognitoAccessToken(), accessToken)
   assert.deepEqual(await cognito.cognitoApi('/auth/me'), profile)
+  assert.deepEqual(await api('/auth/me'), profile)
+  const form = new FormData()
+  form.append('file', new Blob(['workbook'], { type: 'application/octet-stream' }), 'grades.xlsx')
+  assert.deepEqual(await api('/sections/1/grades/import?term=1', { method: 'POST', body: form }), { updated: 1 })
   await cognito.endCognitoSession()
   await assert.rejects(cognito.cognitoApi('/auth/me'), cognito.CognitoSessionMissing)
-  assert.deepEqual(requests, ['AWSCognitoIdentityProviderService.InitiateAuth', 'PASSWORD_VERIFIER', 'NEW_PASSWORD_REQUIRED', 'staff-profile'])
+  assert.deepEqual(requests, [
+    'AWSCognitoIdentityProviderService.InitiateAuth', 'PASSWORD_VERIFIER', 'NEW_PASSWORD_REQUIRED',
+    'staff-profile', 'staff-profile', 'new-upload', 'upload-to-s3', 'import-grades',
+  ])
 })
 
 test('a protected health request uses the explicit Cognito token without touching local sign-in', async t => {
@@ -130,9 +159,7 @@ test('a protected health request uses the explicit Cognito token without touchin
       assert.equal(options.headers.get('Authorization'), 'Bearer cognito-access-token')
       return Response.json({}, { status: 401 })
     }
-    assert.equal(url, `${apiUrl}/api/auth/me`)
-    assert.equal(options.headers.get('Authorization'), 'Bearer local-session-token')
-    return Response.json({ id: 1 })
+    assert.fail(`Unexpected fetch to ${url}`)
   })
   const { api, setSession, hasSession } = await vite.ssrLoadModule('/src/api.ts')
   setSession('local-session-token')
@@ -141,5 +168,21 @@ test('a protected health request uses the explicit Cognito token without touchin
     headers: { Authorization: 'Bearer cognito-access-token' },
   }), { status: 401 })
   assert.equal(hasSession(), true)
-  assert.deepEqual(await api('/auth/me'), { id: 1 })
+  await assert.rejects(api('/auth/me'), { status: 401 })
+})
+
+test('public SF10 download does not send an authorization header to API Gateway or S3', async t => {
+  installBrowser(t)
+  globalThis.fetch.mock.mockImplementation(async (input, options) => {
+    const request = new Request(input, options)
+    assert.equal(request.headers.get('Authorization'), null)
+    if (request.url === `${apiUrl}/api/public/requests/pdf`) {
+      return Response.json({ url: 'https://files.example/download' })
+    }
+    assert.equal(request.url, 'https://files.example/download')
+    return new Response('%PDF-synthetic', { headers: { 'Content-Type': 'application/pdf' } })
+  })
+  const { apiBlob } = await vite.ssrLoadModule('/src/api.ts')
+  const pdf = await apiBlob('/public/requests/pdf', { method: 'POST', body: '{"ticket":"XYZ-12345","access_code":"example"}' })
+  assert.equal(await pdf.text(), '%PDF-synthetic')
 })

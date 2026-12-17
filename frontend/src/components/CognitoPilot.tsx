@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
-import { ArrowRight, LogOut } from 'lucide-react'
+import { ArrowRight, ArrowUpRight, LogOut } from 'lucide-react'
 import { ApiError, type User } from '../api'
 import {
   attributeLabels, beginCognitoSignIn, cognitoApi, CognitoSessionMissing, completeCognitoPasswordChange,
@@ -57,12 +57,20 @@ export default function CognitoWorkspace({ children }: {
 
   useEffect(() => {
     const controller = new AbortController()
+    function expire() {
+      setMessage('Your session expired. Please sign in again.')
+      setStatus({ phase: 'signed-out' })
+    }
+    window.addEventListener('rapid:session-expired', expire)
     void openWorkspace(controller.signal).then(result => {
       if (!controller.signal.aborted) setStatus(result)
     }).catch(() => {
       if (!controller.signal.aborted) setStatus({ phase: 'signed-out' })
     })
-    return () => controller.abort()
+    return () => {
+      controller.abort()
+      window.removeEventListener('rapid:session-expired', expire)
+    }
   }, [])
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -157,6 +165,10 @@ export default function CognitoWorkspace({ children }: {
             </div>
           </>
         )}
+        {status.phase === 'signed-out' && <nav className="entry-footer" aria-label="SF10 requests">
+          <a href="#/request">Submit an SF10 request <ArrowUpRight size={14} aria-hidden="true" /></a>
+          <a href="#/request-status">Check request status <ArrowUpRight size={14} aria-hidden="true" /></a>
+        </nav>}
       </section>
     </EntryLayout>
   )

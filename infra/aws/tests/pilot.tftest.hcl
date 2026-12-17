@@ -1,7 +1,13 @@
 mock_provider "aws" {
   mock_data "aws_partition" {
     defaults = {
+      partition  = "aws"
       dns_suffix = "amazonaws.com"
+    }
+  }
+  mock_data "aws_caller_identity" {
+    defaults = {
+      account_id = "123456789012"
     }
   }
 }
@@ -32,7 +38,8 @@ run "pilot_without_cognito" {
     condition = (
       aws_dynamodb_table.records.billing_mode == "PROVISIONED" &&
       aws_dynamodb_table.records.read_capacity == var.dynamodb_read_capacity &&
-      aws_dynamodb_table.records.write_capacity == var.dynamodb_write_capacity
+      aws_dynamodb_table.records.write_capacity == var.dynamodb_write_capacity &&
+      one(aws_dynamodb_table.records.ttl).attribute_name == "upload_expires_at"
     )
     error_message = "The table must use the configured provisioned capacity."
   }
@@ -43,7 +50,7 @@ run "pilot_without_cognito" {
   }
 }
 
-run "pilot_with_existing_cognito_and_no_custom_scope" {
+run "workspace_with_existing_cognito_and_no_custom_scope" {
   command = plan
 
   variables {
@@ -63,16 +70,33 @@ run "pilot_with_existing_cognito_and_no_custom_scope" {
 
   assert {
     condition = (
-      toset(keys(aws_apigatewayv2_route.workspace)) == toset([
-        "GET /api/auth/me", "GET /api/years", "POST /api/years", "POST /api/years/{year_id}/activate",
+      toset([
+        for key, route in aws_apigatewayv2_route.workspace : key if route.authorization_type == "NONE"
+        ]) == toset([
+        "GET /api/public/requests/options",
+        "POST /api/public/requests",
+        "POST /api/public/requests/lrn-check",
+        "POST /api/public/requests/pdf",
+        "POST /api/public/requests/status",
       ]) &&
       alltrue([
         for route in aws_apigatewayv2_route.workspace :
         route.authorization_type == "JWT" &&
         toset(route.authorization_scopes) == toset(["aws.cognito.signin.user.admin"])
+        if route.authorization_type != "NONE"
       ])
     )
-    error_message = "Only implemented workspace routes should be public-facing, and all must require a Cognito access token."
+    error_message = "Only public transcript intake routes may omit the Cognito access-token scope."
+  }
+
+  assert {
+    condition = (
+      aws_apigatewayv2_route.workspace["GET /api/staff"].authorization_type == "JWT" &&
+      aws_apigatewayv2_route.workspace["POST /api/transfers"].authorization_type == "JWT" &&
+      !contains(keys(aws_apigatewayv2_route.workspace), "POST /api/staff") &&
+      length(aws_lambda_permission.workspace) == 1
+    )
+    error_message = "Staff and upload routes must require Cognito, and account creation must stay in the Cognito console."
   }
 }
 
@@ -100,7 +124,7 @@ run "pilot_with_manual_cognito_and_amplify" {
   assert {
     condition = (
       toset(one(aws_apigatewayv2_api.api.cors_configuration).allow_origins) == var.frontend_origins &&
-      toset(one(aws_apigatewayv2_api.api.cors_configuration).allow_methods) == toset(["GET", "POST"]) &&
+      toset(one(aws_apigatewayv2_api.api.cors_configuration).allow_methods) == toset(["GET", "POST", "PUT", "PATCH", "DELETE"]) &&
       contains(one(aws_apigatewayv2_api.api.cors_configuration).allow_headers, "Content-Type") &&
       toset(one(aws_s3_bucket_cors_configuration.files[0].cors_rule).allowed_origins) == var.frontend_origins
     )

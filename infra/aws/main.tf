@@ -18,6 +18,7 @@ provider "aws" {
 }
 
 data "aws_partition" "current" {}
+data "aws_caller_identity" "current" {}
 
 locals {
   lambda_zip = "${path.module}/.build/smart-api.zip"
@@ -25,11 +26,9 @@ locals {
     { "/api/health" = false },
     var.cognito == null ? {} : { "/api/health/authenticated" = true },
   )
-  workspace_routes = var.cognito == null ? {} : {
-    "GET /api/auth/me"                   = "GET/api/auth/me"
-    "GET /api/years"                     = "GET/api/years"
-    "POST /api/years"                    = "POST/api/years"
-    "POST /api/years/{year_id}/activate" = "POST/api/years/*/activate"
+  workspace_routes = {
+    for route, authorization in jsondecode(file("${path.module}/gateway_routes.json")) :
+    route => authorization if var.cognito != null && !contains(keys(local.health_routes), split(" ", route)[1])
   }
 }
 
@@ -81,6 +80,24 @@ resource "aws_s3_bucket_cors_configuration" "files" {
   }
 }
 
+resource "aws_s3_bucket_lifecycle_configuration" "files" {
+  bucket = aws_s3_bucket.files.id
+
+  dynamic "rule" {
+    for_each = toset(["downloads", "uploads"])
+    content {
+      id     = "expire-temporary-${rule.value}"
+      status = "Enabled"
+      filter {
+        prefix = "${rule.value}/"
+      }
+      expiration {
+        days = 1
+      }
+    }
+  }
+}
+
 resource "aws_dynamodb_table" "records" {
   name           = "${var.name}-records"
   billing_mode   = "PROVISIONED"
@@ -98,6 +115,11 @@ resource "aws_dynamodb_table" "records" {
   attribute {
     name = "sk"
     type = "S"
+  }
+
+  ttl {
+    attribute_name = "upload_expires_at"
+    enabled        = true
   }
 }
 
@@ -123,7 +145,7 @@ resource "aws_iam_role_policy" "runtime" {
   role = aws_iam_role.api.id
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [
+    Statement = concat([
       {
         Effect   = "Allow"
         Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
@@ -141,9 +163,13 @@ resource "aws_iam_role_policy" "runtime" {
       {
         Effect   = "Allow"
         Action   = ["s3:DeleteObject", "s3:GetObject", "s3:PutObject"]
-        Resource = ["${aws_s3_bucket.files.arn}/files/*", "${aws_s3_bucket.files.arn}/uploads/*"]
+        Resource = [for prefix in ["downloads", "files", "uploads"] : "${aws_s3_bucket.files.arn}/${prefix}/*"]
       },
-    ]
+      ], var.cognito == null ? [] : [{
+        Effect   = "Allow"
+        Action   = ["cognito-idp:ListUsersInGroup"]
+        Resource = "arn:${data.aws_partition.current.partition}:cognito-idp:${split("_", var.cognito.user_pool_id)[0]}:${data.aws_caller_identity.current.account_id}:userpool/${var.cognito.user_pool_id}"
+    }])
   })
 }
 
@@ -165,7 +191,10 @@ resource "aws_lambda_function" "api" {
         SMART_RECORDS_TABLE    = aws_dynamodb_table.records.name
         RAPID_FRONTEND_ORIGINS = join(",", sort(tolist(var.frontend_origins)))
       },
-      var.cognito == null ? {} : { SMART_COGNITO_REGION = split("_", var.cognito.user_pool_id)[0] },
+      var.cognito == null ? {} : {
+        SMART_COGNITO_REGION  = split("_", var.cognito.user_pool_id)[0]
+        SMART_COGNITO_POOL_ID = var.cognito.user_pool_id
+      },
     )
   }
 
@@ -188,7 +217,7 @@ resource "aws_apigatewayv2_api" "api" {
 
     content {
       allow_origins = cors_configuration.value
-      allow_methods = var.cognito == null ? ["GET"] : ["GET", "POST"]
+      allow_methods = var.cognito == null ? ["GET"] : ["GET", "POST", "PUT", "PATCH", "DELETE"]
       allow_headers = var.cognito == null ? ["Authorization"] : ["Authorization", "Content-Type"]
       max_age       = 300
     }
@@ -255,17 +284,17 @@ resource "aws_apigatewayv2_route" "workspace" {
   api_id               = aws_apigatewayv2_api.api.id
   route_key            = each.key
   target               = "integrations/${aws_apigatewayv2_integration.api.id}"
-  authorization_type   = "JWT"
-  authorizer_id        = aws_apigatewayv2_authorizer.cognito["staff"].id
-  authorization_scopes = [var.cognito.authorization_scope]
+  authorization_type   = each.value
+  authorizer_id        = each.value == "JWT" ? aws_apigatewayv2_authorizer.cognito["staff"].id : null
+  authorization_scopes = each.value == "JWT" ? [var.cognito.authorization_scope] : null
 }
 
 resource "aws_lambda_permission" "workspace" {
-  for_each = local.workspace_routes
+  count = var.cognito == null ? 0 : 1
 
-  statement_id  = "AllowWorkspace${substr(sha256(each.key), 0, 12)}"
+  statement_id  = "AllowSmartWorkspace"
   action        = "lambda:InvokeFunction"
   function_name = aws_lambda_function.api.function_name
   principal     = "apigateway.amazonaws.com"
-  source_arn    = "${aws_apigatewayv2_api.api.execution_arn}/${aws_apigatewayv2_stage.default.name}/${each.value}"
+  source_arn    = "${aws_apigatewayv2_api.api.execution_arn}/${aws_apigatewayv2_stage.default.name}/*/api/*"
 }

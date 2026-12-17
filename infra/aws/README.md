@@ -2,7 +2,7 @@
 
 This stack creates an API Gateway HTTP API, a Python 3.12 Lambda, a private encrypted S3 bucket, and a provisioned DynamoDB table. It does not create Amplify or Cognito.
 
-The AWS deployment opens the SMART dashboard after Cognito sign-in and stores school years in DynamoDB. Registrars can create and activate school years; advisers can view them. The other workflows still run against the local SQL backend and aren't exposed by Lambda. Terraform does not copy local data to AWS.
+The AWS workspace uses the same SMART screens as local development, with Cognito staff sign-in, DynamoDB records, and private S3 transfers. Terraform does not copy local data to AWS.
 
 ## 1. Deploy the infrastructure
 
@@ -41,15 +41,17 @@ Invoke-RestMethod (terraform output -raw api_health_url)
 
 The health response should be `{"status":"ok"}`. This checks API Gateway and Lambda, not staff sign-in. The packager downloads Linux x86-64 wheels even when run on Windows; Docker is not required. Run it again before planning changes to backend code. Keep `terraform.tfstate` and its backups private so you can update or remove the same stack.
 
+If `UpdateFunctionCode` reports `Signature expired`, check that your system clock is synchronized. If the upload itself took several minutes, rebuild with the current packager, which includes only the AWS workspace dependencies, then generate a fresh Terraform plan.
+
 ## 2. Connect your manually created services
 
 - **Amplify:** Add the site's exact HTTPS origin to `frontend_origins` in `terraform.tfvars`, without a trailing slash. This enables API and S3 CORS for that origin.
 - **Cognito:** Use a public app client with no client secret and enable `ALLOW_USER_SRP_AUTH` and `ALLOW_REFRESH_TOKEN_AUTH`. Use a pool that allows email sign-in, and keep self-registration disabled. No hosted login domain, callback URL, or sign-out URL is needed.
 - **Staff roles:** In the pool's **Groups** page, use `admin` for SMART administrators (registrars) and `adviser` for advisers. In **Users → Create user**, enter the staff member's email and first and last names and send their temporary password by email. Add each user to the appropriate group. Users in neither group cannot open the workspace. Changes to group membership are reflected when Cognito issues a new access token; sign out and back in to apply them immediately.
 
-Set the pool ID and app client ID in the `cognito` object in `terraform.tfvars`. Leave `authorization_scope` unset for this flow: Cognito issues `aws.cognito.signin.user.admin` on access tokens from direct sign-in. Despite its name, this scope does not grant a SMART or AWS administrator role. Rebuild the Lambda zip, then plan and apply Terraform to publish the protected `/api/auth/me` and `/api/years` routes before deploying the frontend.
+Set the pool ID and app client ID in the `cognito` object in `terraform.tfvars`. Leave `authorization_scope` unset for this flow: Cognito issues `aws.cognito.signin.user.admin` on access tokens from direct sign-in. Despite its name, this scope does not grant a SMART or AWS administrator role. Cognito is the staff directory; create accounts and set group membership in the Cognito console, then manage advisers' section assignments in SMART.
 
-In the Amplify production environment, set these public build variables, then redeploy the updated frontend:
+In the Amplify production environment, set these public build variables. Redeploy the frontend after the backend cutover checks pass:
 
 - `VITE_API_URL`: `terraform output -raw api_base_url`, without `/api`.
 - `VITE_COGNITO_USER_POOL_ID`: the Cognito user pool ID. An existing `VITE_COGNITO_ISSUER` setting still works as a fallback.
@@ -59,16 +61,43 @@ Do not upload `backend/.env` to Amplify. On the SMART page, enter the Cognito us
 
 If sign-in doesn't open the dashboard, check the deployed API first. Visiting `/api/auth/me` without credentials should return `401`; a `404` means the workspace route hasn't been deployed. A `403` after sign-in usually means the user needs a SMART group assignment.
 
-## 3. Remaining school workflows
+## 3. Storage configuration
 
-- Lambda sets `SMART_RECORDS_TABLE` and `SMART_FILES_BUCKET`. The DynamoDB table has string `pk` and `sk` keys with no indexes yet. School years use the `SCHOOL_YEARS` partition, with year items and a single `ACTIVE` item so only one year is active. Sections, student records, grades, forms, SF10 requests, and planner data still need to be migrated.
-- The Lambda role can use S3 object keys under `uploads/` and `files/` only. Implement authorized presigned uploads/downloads before exposing routes. Use direct S3 transfers for the app's large lesson attachments and PDFs.
-- Keep the API's explicit route list. Add each staff route with the Cognito authorizer and enforce staff roles and section access inside FastAPI. Add the public SF10 routes separately when their storage and authorization checks are ported.
+- Lambda sets `SMART_RECORDS_TABLE` and `SMART_FILES_BUCKET`. The DynamoDB table has string `pk` and `sk` keys. School years use the `SCHOOL_YEARS` partition and a single `ACTIVE` item, so only one year is active at a time.
+- The Lambda role can use S3 object keys under `uploads/`, `downloads/`, and `files/` only. Direct S3 uploads require a short-lived staff-owned upload ID. S3 lifecycle expires temporary uploads and on-demand renderings after one day; it does not delete saved attachments or released PDFs.
+
+SF10 status emails are deferred. The public request, status, and PDF workflows do not require an email service.
 
 The table starts at **5 RCU / 5 WCU**, with no autoscaling. Check account-wide usage in the chosen region; the free provisioned capacity allowance is shared with other tables and indexes. API throttling and seven-day Lambda log retention help limit usage but are not billing caps. S3, API Gateway, CloudWatch, or other usage can cost money outside your allowances or credits.
+
+## Migrate an existing SQLite database
+
+Skip this step if you have no local records to carry over. Back up `backend/rapid.db` using a SQLite backup tool or stop local writes before taking the copy. Create the corresponding Cognito users first, using their original email addresses and equivalent staff groups.
+
+Run from the repository root with `backend/requirements-aws-dev.txt` installed and your AWS profile selected:
+
+```powershell
+python infra/aws/migrate_records.py --source 'C:\backups\smart.db' --pool '<existing-user-pool-id>'
+```
+
+The default run reads the backup and Cognito directory and prints counts, without writing records or files. Rehearse on a staging table and bucket. To copy into the existing production stack, keep both data-entry environments idle and append `--apply --table '<records_table_name>' --bucket '<files_bucket_name>'` with the values from `terraform output` in `infra/aws/`. The command does not overwrite differing target items or files. Rerun the same backup to resume an interrupted copy; do not make concurrent writes while the copy runs. Staff passwords, login sessions, and email subscriptions stay in the local database.
+
+## Full production cutover
+
+To measure API route coverage, install `backend/requirements-aws-dev.txt` into a test environment and run this from the repository root:
+
+```powershell
+python infra/aws/check_production_parity.py
+```
+
+The check exits with a nonzero status while a route is missing. Before applying the production plan, run `python infra/aws/check_production_parity.py --plan infra/aws/production.tfplan` against the plan you intend to deploy. This also checks the API Gateway routes, access-token scopes, and public routes. If the local API changes, regenerate the explicit Gateway routes with `python infra/aws/check_production_parity.py --write-route-manifest` and review `gateway_routes.json`. The in-app Cognito sign-in and sign-out replace the SQL session endpoints, and the Cognito console replaces local staff account creation. Matching route names alone doesn't prove feature parity.
+
+Before switching production to the complete migration, verify both an administrator and an adviser can use the same permitted features as in the local app. Cover staff and section assignment, learner records and promotions, bulk imports and grade locking, DepEd templates and PDF output, public SF10 intake/status/download, registrar releases and audit, and planner/calendar/task actions including 10 MiB attachments. Use synthetic data for this verification and test that users cannot access another adviser's unassigned records or planner attachments. Time representative large imports on provisioned DynamoDB in staging; mocked tests do not model throughput or Lambda and API Gateway timeouts.
 
 ## Verify or remove the stack
 
 `terraform test` checks the configuration with a mocked AWS provider and creates no cloud resources. Build the zip first. To check the Lambda handler locally, install `backend/requirements-lambda.txt` in a Python virtual environment, then run `python -m unittest discover -s ../infra/aws/tests -v` from `backend/`. Run `npm test` from `frontend/` to verify Cognito sign-in and the first-login password change against mock endpoints.
+
+With `backend/requirements-aws-dev.txt` installed, run `python -m pytest -q` from `backend/` to include the mocked DynamoDB planner tests and the local SQL regression suite.
 
 To remove the stack, run `terraform plan -destroy` and review it before `terraform destroy`. S3 will refuse to delete a nonempty bucket; export anything you need before emptying it. Destroying the stack deletes the DynamoDB table and doesn't touch Amplify or Cognito.

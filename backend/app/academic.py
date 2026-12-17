@@ -29,6 +29,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, Session, mapped_column
 from sqlalchemy.schema import AddConstraint
 
+from .academic_year import parse_year_name
 from .attendance import attendance_summary
 from .auth import User, current_user, require_registrar
 from .db import Base, get_db
@@ -77,7 +78,6 @@ SUBJECT_NAMES = {name.casefold(): name for name in SUBJECTS} | {
     "tle": "Technology and Livelihood Education",
     "ve": "Values Education",
 }
-YEAR_NAME = re.compile(r"(?:SY\s+)?([0-9]{4})\s*[-–—]\s*([0-9]{4})", re.IGNORECASE)
 PROFILE_COLUMNS = ("first_name", "middle_name", "last_name", "extension_name", "birth_date", "sex")
 MASTERLIST_COLUMNS = ("lrn", "full_name", "start_term", *PROFILE_COLUMNS)
 TERM_COLUMNS = ("lrn", "full_name", "subject", "grade", "school_days", "days_present")
@@ -628,13 +628,10 @@ def years(_user: Staff, db: Db):
 
 @router.post("/years", status_code=201)
 def create_year(data: YearCreate, _user: Registrar, db: Db):
-    match = YEAR_NAME.fullmatch(data.name)
-    if match is None or int(match[2]) != int(match[1]) + 1:
-        raise HTTPException(422, "Use consecutive years, such as 2026-2027.")
-    name = f"{match[1]}-{match[2]}"
+    name, start_year = parse_year_name(data.name)
     if data.active:
         db.execute(update(SchoolYear).where(SchoolYear.active.is_(True)).values(active=False))
-    year = SchoolYear(name=name, start_year=int(match[1]), active=data.active)
+    year = SchoolYear(name=name, start_year=start_year, active=data.active)
     db.add(year)
     _commit(db)
     return _year_view(year)

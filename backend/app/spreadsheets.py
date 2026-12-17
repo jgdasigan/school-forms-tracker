@@ -12,8 +12,9 @@ from openpyxl.styles import Font
 from openpyxl.utils import get_column_letter
 from openpyxl.utils.exceptions import InvalidFileException
 
-XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-MAX_UPLOAD_BYTES = 5 * 1024 * 1024
+from .file_limits import MAX_SPREADSHEET_BYTES as MAX_UPLOAD_BYTES
+from .file_limits import XLSX_MEDIA_TYPE
+
 MAX_EXPANDED_BYTES = 50 * 1024 * 1024
 MAX_DATA_ROWS = 15_000
 MAX_COLUMNS = 32

@@ -49,7 +49,7 @@ variable "dynamodb_write_capacity" {
 }
 
 variable "cognito" {
-  description = "Manually created Cognito settings for the optional authenticated health route. Set no client secret."
+  description = "Manually created Cognito settings for staff sign-in and the authenticated SMART workspace. Set no client secret."
   type = object({
     user_pool_id        = string
     app_client_id       = string

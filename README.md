@@ -73,9 +73,9 @@ SMART skips grade cells on `MALE` and `FEMALE` headings with no learner links. S
 
 For a dry run, use [SMART_ECR_upload_test.xlsx](docs/SMART_ECR_upload_test.xlsx) in a test database. It contains 40 synthetic learners and grades for all three terms. Select school year `2026-2027` and Grade 7 `COURAGE`.
 
-## AWS Lambda pilot
+## Host on AWS with Lambda and DynamoDB
 
-The [Terraform setup](infra/aws/README.md) deploys API Gateway, Lambda, private S3 storage, and DynamoDB with Amplify and Cognito configured separately. It exposes health checks only until the SQL and authentication workflows are migrated.
+The [Terraform setup](infra/aws/README.md) deploys API Gateway, Lambda, private S3 storage, and DynamoDB with Amplify and Cognito configured separately. It covers the full workspace, including DepEd forms, SF10 releases, and planning. Use the data migration and staging checks in that guide before publishing it.
 
 ## Host on AWS Amplify with the existing SQL backend
 
@@ -84,7 +84,7 @@ The [Terraform setup](infra/aws/README.md) deploys API Gateway, Lambda, private 
 3. In Amplify set `VITE_API_URL` to the API's HTTPS origin (without `/api`), then trigger a build. This is a public build-time setting; do not put credentials in any `VITE_*` setting. Built-in links use hash routing and work without a catch-all rewrite.
 4. Configure API ingress limits for internet-facing sign-in, public intake, and request status lookup, and redact learner paths and request bodies from infrastructure logs. Verify sign-in, a protected PDF, public request intake and lookup, and theme switching against the deployed endpoints before importing student data.
 
-This repository contains the app and build configuration; it does not provision AWS resources.
+This alternate deployment uses the SQL backend; it doesn't use the Lambda Terraform stack.
 
 ### Enable SF10 status emails
 

@@ -9,6 +9,37 @@ INFRA = Path(__file__).resolve().parent
 BACKEND = INFRA.parents[1] / "backend"
 BUILD = INFRA / ".build"
 ZIP_NAME = "smart-api.zip"
+LAMBDA_SOURCES = (
+    "lambda_handler.py",
+    "app/academic_year.py",
+    "app/assets/sf10.json",
+    "app/assets/sf10.pdf",
+    "app/assets/sf9.json",
+    "app/assets/sf9.pdf",
+    "app/attendance.py",
+    "app/aws_academic.py",
+    "app/aws_academic_domain.py",
+    "app/aws_academic_imports.py",
+    "app/aws_academic_storage.py",
+    "app/aws_files.py",
+    "app/aws_forms.py",
+    "app/aws_planner.py",
+    "app/aws_planner_lessons.py",
+    "app/aws_release_storage.py",
+    "app/aws_releases.py",
+    "app/aws_spreadsheets.py",
+    "app/aws_staff.py",
+    "app/aws_transfers.py",
+    "app/aws_workspace.py",
+    "app/ecr.py",
+    "app/file_limits.py",
+    "app/form_documents.py",
+    "app/http_responses.py",
+    "app/lesson_files.py",
+    "app/planner_domain.py",
+    "app/release_domain.py",
+    "app/spreadsheets.py",
+)
 
 
 def build_lambda() -> Path:
@@ -30,11 +61,11 @@ def build_lambda() -> Path:
             ],
             check=True,
         )
-        shutil.copytree(
-            BACKEND / "app", package / "app",
-            ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".env", ".env.*", "*.db", "*.db-*"),
-        )
-        shutil.copyfile(BACKEND / "lambda_handler.py", package / "lambda_handler.py")
+        # Ship the DynamoDB handlers and their shared domain code, without the local SQL backend.
+        for source in LAMBDA_SOURCES:
+            target = package / source
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(BACKEND / source, target)
 
         archive_path = workspace / ZIP_NAME
         with ZipFile(archive_path, "w") as archive:

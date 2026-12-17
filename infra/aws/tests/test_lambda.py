@@ -79,15 +79,27 @@ class LambdaWorkspaceTests(unittest.TestCase):
         self.assertEqual(invoke(path, "id")["statusCode"], 401)
         self.assertEqual(invoke(path, "access")["statusCode"], 200)
 
-    def test_unported_routes_remain_closed(self):
-        self.assertEqual(invoke("/api/sections", "access", groups="[admin]")["statusCode"], 404)
-        self.assertEqual(invoke("/api/public/requests/options")["statusCode"], 404)
+    def test_unknown_routes_remain_closed(self):
+        self.assertEqual(invoke("/api/unknown-route", "access", groups="[admin]")["statusCode"], 404)
 
     def test_workspace_rejects_unverified_and_unassigned_users(self):
-        for path in ("/api/auth/me", "/api/years"):
+        for path in ("/api/auth/me", "/api/years", "/api/staff", "/api/sections", "/api/planner/overview",
+                     "/api/planner/lessons/event/1", "/api/forms/templates", "/api/requests", "/api/release-audit"):
             self.assertEqual(invoke(path)["statusCode"], 401)
             self.assertEqual(invoke(path, "id", groups="[admin]")["statusCode"], 401)
             self.assertEqual(invoke(path, "access", groups="[family]")["statusCode"], 403)
+        self.assertEqual(invoke("/api/staff", "access", groups="[adviser]")["statusCode"], 403)
+
+    def test_public_sf10_options_do_not_require_staff_or_enable_email(self):
+        response = invoke("/api/public/requests/options")
+        self.assertEqual(response["statusCode"], 200)
+        self.assertEqual(json.loads(response["body"]), {"email_updates": False})
+        self.assertEqual(response["headers"]["cache-control"], "no-store")
+
+    def test_transfer_requires_staff_and_template_requires_registrar(self):
+        request = {"method": "POST", "body": {"filename": "template.pdf", "purpose": "template", "size": 20}}
+        self.assertEqual(invoke("/api/transfers", **request)["statusCode"], 401)
+        self.assertEqual(invoke("/api/transfers", "access", groups="[adviser]", **request)["statusCode"], 403)
 
     @patch("app.aws_workspace.cognito_client")
     def test_profile_uses_cognito_attributes_and_verified_staff_group(self, client_factory):
@@ -106,7 +118,7 @@ class LambdaWorkspaceTests(unittest.TestCase):
         self.assertEqual(json.loads(response["body"]), {
             "id": "test-sub", "name": "Test Adviser", "email": "adviser@example.test", "role": "adviser",
         })
-        admin = invoke("/api/auth/me", "access", groups="[adviser admin]")
+        admin = invoke("/api/auth/me", "access", groups="[admin, adviser]")
         self.assertEqual(json.loads(admin["body"])["role"], "registrar")
         client.get_user.return_value["UserAttributes"][0]["Value"] = "different-sub"
         self.assertEqual(invoke("/api/auth/me", "access", groups=["admin"])["statusCode"], 401)
@@ -123,16 +135,20 @@ class LambdaWorkspaceTests(unittest.TestCase):
 
         self.assertEqual(create("2026-2027", "[adviser]")["statusCode"], 403)
         self.assertEqual(create("2026-2028")["statusCode"], 422)
-        self.assertEqual(create("2026-2027")["statusCode"], 201)
+        self.assertEqual(create("SY 2026 – 2027")["statusCode"], 201)
         self.assertEqual(create("2026-2027")["statusCode"], 409)
         self.assertEqual(create("2027-2028")["statusCode"], 201)
         self.assertEqual(activate(2025)["statusCode"], 404)
         self.assertEqual(activate(2026, "[adviser]")["statusCode"], 403)
-        self.assertEqual(activate(2026)["statusCode"], 204)
-        self.assertEqual(activate(2027)["statusCode"], 204)
+        self.assertEqual(activate(2026)["statusCode"], 200)
+        active = activate(2027)
+        self.assertEqual(active["statusCode"], 200)
+        self.assertEqual(json.loads(active["body"]), {
+            "id": 2027, "name": "2027-2028", "active": True, "start_year": 2027,
+        })
         result = invoke("/api/years", "access", groups="[adviser staff]")
         self.assertEqual(result["statusCode"], 200)
         self.assertEqual(json.loads(result["body"]), [
-            {"id": 2027, "name": "2027-2028", "active": True},
-            {"id": 2026, "name": "2026-2027", "active": False},
+            {"id": 2027, "name": "2027-2028", "active": True, "start_year": 2027},
+            {"id": 2026, "name": "2026-2027", "active": False, "start_year": 2026},
         ])

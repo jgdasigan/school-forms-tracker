@@ -1,12 +1,14 @@
 import json
 import os
-import re
 from functools import lru_cache
 from typing import Annotated, Literal
 
+from botocore.exceptions import ClientError
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, StringConstraints
+
+from .academic_year import parse_year_name
 
 router = APIRouter()
 bearer = HTTPBearer(auto_error=False)
@@ -29,13 +31,15 @@ class StaffProfile(BaseModel):
 
 
 class YearCreate(BaseModel):
-    name: Annotated[str, StringConstraints(strip_whitespace=True, max_length=9)]
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
+    active: bool = False
 
 
 class SchoolYear(BaseModel):
     id: int
     name: str
     active: bool
+    start_year: int
 
 
 @lru_cache(maxsize=1)
@@ -68,7 +72,7 @@ def gateway_groups(value: object) -> set[str]:
                 value = json.loads(value)
             except json.JSONDecodeError:
                 # HTTP API can render the JWT array as a bracketed, space-separated string.
-                value = value[1:-1].split()
+                value = value[1:-1].replace(",", " ").split()
         else:
             value = [value]
     return {group for group in value if isinstance(group, str)} if isinstance(value, list) else set()
@@ -120,6 +124,15 @@ def year_key(year_id: int) -> dict[str, str]:
     return {"pk": YEARS_PARTITION, "sk": f"{YEAR_PREFIX}{year_id:04d}"}
 
 
+def active_year_item(year_id: int) -> dict:
+    return {"pk": YEARS_PARTITION, "sk": ACTIVE_YEAR_KEY, "year_id": year_id}
+
+
+def year_view(item: dict, active: bool) -> SchoolYear:
+    year_id = int(item["id"])
+    return SchoolYear(id=year_id, name=item["name"], active=active, start_year=year_id)
+
+
 @router.get("/years", response_model=list[SchoolYear])
 def list_years(_staff: Staff):
     table = records_table()
@@ -137,34 +150,47 @@ def list_years(_staff: Staff):
             if item["sk"] == ACTIVE_YEAR_KEY:
                 active_id = int(item["year_id"])
             elif item["sk"].startswith(YEAR_PREFIX):
-                years.append((int(item["id"]), item["name"]))
+                years.append(item)
         if not (cursor := page.get("LastEvaluatedKey")):
             break
         query["ExclusiveStartKey"] = cursor
-    return [SchoolYear(id=year_id, name=name, active=year_id == active_id) for year_id, name in years]
+    return [year_view(item, int(item["id"]) == active_id) for item in years]
 
 
 @router.post("/years", status_code=201, response_model=SchoolYear)
 def create_year(data: YearCreate, _staff: Registrar):
-    match = re.fullmatch(r"([1-9][0-9]{3})-([0-9]{4})", data.name)
-    if match is None or int(match[2]) != int(match[1]) + 1:
-        raise HTTPException(422, "Use consecutive years, such as 2026-2027.")
-    year_id = int(match[1])
+    name, year_id = parse_year_name(data.name)
     table = records_table()
+    item = {**year_key(year_id), "id": year_id, "name": name}
+    new_year = {"Item": item, "ConditionExpression": "attribute_not_exists(pk)"}
     try:
-        table.put_item(
-            Item={**year_key(year_id), "id": year_id, "name": data.name},
-            ConditionExpression="attribute_not_exists(pk)",
-        )
+        if data.active:
+            # A failed create must not activate a different record that already uses the same year.
+            table.meta.client.transact_write_items(TransactItems=[
+                {"Put": {"TableName": table.name, **new_year}},
+                {"Put": {"TableName": table.name, "Item": active_year_item(year_id)}},
+            ])
+        else:
+            table.put_item(**new_year)
     except table.meta.client.exceptions.ConditionalCheckFailedException as error:
         raise HTTPException(409, "That school year already exists.") from error
-    return SchoolYear(id=year_id, name=data.name, active=False)
+    except ClientError as error:
+        if error.response["Error"]["Code"] == "TransactionCanceledException":
+            reasons = error.response.get("CancellationReasons") or []
+            if reasons and reasons[0].get("Code") == "ConditionalCheckFailed":
+                raise HTTPException(409, "That school year already exists.") from error
+            if any(reason.get("Code") == "TransactionConflict" for reason in reasons):
+                raise HTTPException(409, "School-year activation changed. Refresh and retry.") from error
+        raise
+    return year_view(item, data.active)
 
 
-@router.post("/years/{year_id}/activate", status_code=204)
+@router.post("/years/{year_id}/activate", response_model=SchoolYear)
 def activate_year(year_id: int, _staff: Registrar):
     table = records_table()
-    if "Item" not in table.get_item(Key=year_key(year_id), ConsistentRead=True):
+    item = table.get_item(Key=year_key(year_id), ConsistentRead=True).get("Item")
+    if item is None:
         raise HTTPException(404, "School year not found.")
     # One pointer makes concurrent activation attempts incapable of leaving two active years.
-    table.put_item(Item={"pk": YEARS_PARTITION, "sk": ACTIVE_YEAR_KEY, "year_id": year_id})
+    table.put_item(Item=active_year_item(year_id))
+    return year_view(item, active=True)

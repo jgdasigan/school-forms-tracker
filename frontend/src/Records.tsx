@@ -4,7 +4,7 @@ import {
   CircleAlert, ClipboardList, Eye, FileSpreadsheet, GraduationCap, ListChecks,
   LockKeyhole, Maximize2, Pencil, Plus, Search, Settings2, Upload, UserRoundPlus, UsersRound, X,
 } from 'lucide-react'
-import { ApiError, api, apiBlob, download, staffRoleLabels, type User } from './api'
+import { ApiError, api, apiBlob, download, staffRoleLabels, usesCognito, type User } from './api'
 import { FilePreview, FilePreviewModal } from './components/FilePreviewModal'
 import { LearnerMatchIndicator } from './components/LearnerMatchIndicator'
 import { Modal } from './components/Modal'
@@ -15,7 +15,7 @@ import './records.css'
 type RosterView = 'records' | 'promotion' | 'grades'
 type View = RosterView | 'setup' | 'forms'
 type Year = { id: number; name: string; active: boolean; start_year: number }
-type Section = { id: number; year_id: number; grade_level: number; name: string; adviser_id?: number | null }
+type Section = { id: number; year_id: number; grade_level: number; name: string; adviser_id?: User['id'] | null }
 type Student = { id: number; lrn: string; full_name: string; status: string; locked: boolean; start_term: number }
 type FinalGrade = { subject: string; grade: number }
 type Grade = FinalGrade & { term: number }
@@ -1756,7 +1756,8 @@ function SectionSetup({ formId, year, sections, sectionStatus, revision, refresh
     event.preventDefault()
     void action.run('creating section', async () => {
       if (!name.trim()) throw new Error('Enter a section name.')
-      await api('/sections', jsonBody('POST', { year_id: year.id, grade_level: grade, name: name.trim(), adviser_id: adviser ? Number(adviser) : null }))
+      const adviserId = advisers.find(member => String(member.id) === adviser)?.id ?? null
+      await api('/sections', jsonBody('POST', { year_id: year.id, grade_level: grade, name: name.trim(), adviser_id: adviserId }))
       setName('')
       setAdviser('')
       refresh()
@@ -1787,7 +1788,7 @@ function SectionSetup({ formId, year, sections, sectionStatus, revision, refresh
               value={section.adviser_id ?? ''}
               disabled={Boolean(action.pending) || !staff.data}
               onChange={value => {
-                const adviserId = value ? Number(value) : null
+                const adviserId = advisers.find(member => String(member.id) === value)?.id ?? null
                 void action.run('assigning', async () => {
                   await api(`/sections/${section.id}/adviser`, jsonBody('PUT', { adviser_id: adviserId }))
                   refresh()
@@ -2075,7 +2076,8 @@ function SetupDialog({ tile: entryTile, registrar, onClose, years, year, section
   const screens = setupDialogCopy[tile.id]
   const heading = (alternate && screens[1]) || screens[0]
   const importing = tile.id === 'history' && !alternate
-  const hasForm = 'submit' in heading && (tile.id !== 'sections' || !!year) &&
+  const manualAccount = usesCognito && tile.id === 'accounts'
+  const hasForm = !manualAccount && 'submit' in heading && (tile.id !== 'sections' || !!year) &&
     (tile.id !== 'history' || sections.length > 0)
   const SubmitIcon = 'icon' in heading ? heading.icon : null
   const yearControls = year && <fieldset className="rr-setup-context" disabled={busy}>{yearPicker(false)}</fieldset>
@@ -2129,7 +2131,8 @@ function SetupDialog({ tile: entryTile, registrar, onClose, years, year, section
 
   return (
     <Modal title={workbookFollowup ? 'Process workbook data' : tile.title}
-      description={workbookFollowup ? 'Choose what to process, or leave all options unchecked to keep only the saved masterlist.' : heading.description}
+      description={workbookFollowup ? 'Choose what to process, or leave all options unchecked to keep only the saved masterlist.'
+        : manualAccount ? 'Staff accounts are created in the Cognito console.' : heading.description}
       onClose={onClose} busy={busy} wide
       footer={dismiss => <>
         {tile.id === 'history' && <button type="button" className="button secondary rr-history-done"
@@ -2216,7 +2219,9 @@ function SetupDialog({ tile: entryTile, registrar, onClose, years, year, section
           <YearSetup formId={formId} years={years} yearStatus={yearStatus} refresh={refresh} action={action} />
           {showYearSuccessBelowList && feedback}
         </>}
-        {tile.id === 'accounts' && <StaffCreation formId={formId} year={year} sections={sections} refresh={refresh} action={action} />}
+        {tile.id === 'accounts' && (manualAccount
+          ? <p>Create the user in Cognito and add them to the <code>adviser</code> or <code>admin</code> group. Then use Configure Grade Levels and Advisers to assign an adviser to a section.</p>
+          : <StaffCreation formId={formId} year={year} sections={sections} refresh={refresh} action={action} />)}
         {tile.id === 'sections' && <>
           {yearControls}
           {year

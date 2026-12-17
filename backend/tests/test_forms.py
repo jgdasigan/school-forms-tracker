@@ -13,7 +13,7 @@ from reportlab.pdfgen.canvas import Canvas
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
-from app import academic, forms
+from app import academic, form_documents, forms
 from app.auth import User, current_user
 from app.db import Base, get_db
 
@@ -58,7 +58,7 @@ def test_batch_overlay_preserves_every_original_page_and_record_order():
 def test_sf9_uses_the_numeric_font_for_terms_and_average_only(monkeypatch):
     detail_font = TTFont("TestSF9Details", "VeraBd.ttf")
     pdfmetrics.registerFont(detail_font)
-    monkeypatch.setattr(forms, "sf9_font", lambda role: forms.FONT if role == "ARIAL" else detail_font)
+    monkeypatch.setattr(form_documents, "sf9_font", lambda role: form_documents.FONT if role == "ARIAL" else detail_font)
     mapping = layout(
         "subjects_by_key.science.term_grades.1", "general_average",
         "subjects_by_key.science.final_grade", "student.full_name", "sf9.school_head_name",
@@ -77,7 +77,7 @@ def test_sf9_uses_the_numeric_font_for_terms_and_average_only(monkeypatch):
             font_by_text[text.strip()] = str(font["/BaseFont"]).split("+")[-1]
 
     PdfReader(BytesIO(result)).pages[0].extract_text(visitor_text=observe)
-    assert font_by_text["82"] == font_by_text["91.25"] == forms.FONT.face.name.decode()
+    assert font_by_text["82"] == font_by_text["91.25"] == form_documents.FONT.face.name.decode()
     assert all(font_by_text[text] == detail_font.face.name.decode() for text in ("89", "Sample Learner", "Sample School Head"))
 
 
@@ -140,7 +140,7 @@ def test_print_errors_do_not_echo_record_text():
 def test_batch_page_budget_is_checked_before_rendering(monkeypatch):
     mapping = layout("student.full_name")
     blank, _ = forms.prepare_template(synthetic_pdf(2), mapping)
-    monkeypatch.setattr(forms, "MAX_OUTPUT_PAGES", 3)
+    monkeypatch.setattr(form_documents, "MAX_OUTPUT_PAGES", 3)
     with pytest.raises(forms.PdfBudgetExceeded):
         forms.render_pdf(blank, mapping, [{}, {}])
 
@@ -223,7 +223,7 @@ def test_template_preview_uses_the_configured_blank_pdf_and_respects_form_access
 
 def test_upload_byte_budget_applies_without_content_length(api, monkeypatch):
     client, _ = api
-    monkeypatch.setattr(forms, "MAX_UPLOAD_REQUEST_BYTES", 512)
+    monkeypatch.setattr(form_documents, "MAX_UPLOAD_REQUEST_BYTES", 512)
 
     def body():
         yield b'--test\r\nContent-Disposition: form-data; name="template"; filename="blank.pdf"\r\n\r\n'

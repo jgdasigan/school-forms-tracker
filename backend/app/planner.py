@@ -1,24 +1,38 @@
 from datetime import date, datetime, time, timedelta
-from typing import Annotated, Literal, Self, TypeVar
-from zoneinfo import ZoneInfo
+from typing import Annotated, TypeVar
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
+from pydantic import BaseModel
 from sqlalchemy import Boolean, CheckConstraint, Date, ForeignKey, Index, Integer, String, Time, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from .auth import User, current_user
 from .db import Base, ensure_columns, get_db
+from .planner_domain import (
+    MANILA,
+    EventInput,
+    EventOccurrence,
+    EventOut,
+    Occurrence,
+    PlannerColor,
+    PlannerOverview,
+    ScheduleInput,
+    ScheduleOut,
+    TaskCompletion,
+    TaskInput,
+    TaskOccurrence,
+    TaskOut,
+    TaskPriority,
+    TaskStage,
+    TaskStatus,
+    TaskStatusChange,
+    schedule_occurrences,
+    sort_occurrences,
+    upcoming_occurrences,
+)
 
 router = APIRouter(prefix="/planner", tags=["Planner"])
-MANILA = ZoneInfo("Asia/Manila")
-PlannerColor = Literal["lavender", "mint", "peach", "blue", "rose"]
-TaskStage = Literal["not_started", "in_progress", "in_review"]
-TaskStatus = Literal["not_started", "in_progress", "in_review", "completed"]
-TaskPriority = Literal["low", "normal", "high", "urgent"]
-PlannerName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
-Notes = Annotated[str, StringConstraints(strip_whitespace=True, max_length=1000)]
 
 
 class OwnedPlannerRecord:
@@ -113,141 +127,9 @@ def ensure_schedule_columns(engine: Engine) -> None:
     ensure_columns(engine, PlannerSchedule.__table__, ("weekday_mask",))
 
 
-class PlannerFields(BaseModel):
-    model_config = ConfigDict(from_attributes=True, extra="forbid")
-
-    title: PlannerName
-    notes: Notes = ""
-
-
-class TimedFields(PlannerFields):
-    color: PlannerColor = "lavender"
-    start_time: time | None = None
-    end_time: time | None = None
-
-    @field_validator("start_time", "end_time")
-    @classmethod
-    def validate_school_time(cls, value: time | None) -> time | None:
-        if value is not None and (value.tzinfo is not None or value.second or value.microsecond):
-            raise ValueError("Use a local school time in HH:MM format.")
-        return value
-
-    @model_validator(mode="after")
-    def validate_time_range(self) -> Self:
-        if (self.start_time is None) != (self.end_time is None):
-            raise ValueError("Enter both a start and end time, or leave both blank for an all-day event.")
-        if self.start_time is not None and self.end_time is not None and self.end_time <= self.start_time:
-            raise ValueError("End time must be after start time.")
-        return self
-
-
-class ScheduleInput(TimedFields):
-    class_name: PlannerName
-    weekdays: list[Annotated[int, Field(ge=0, le=6, strict=True)]] = Field(min_length=1, max_length=7)
-    start_time: time
-    end_time: time
-    effective_start: date
-    effective_end: date
-
-    @model_validator(mode="before")
-    @classmethod
-    def accept_legacy_weekday(cls, value):
-        if isinstance(value, dict) and "weekday" in value and "weekdays" not in value:
-            value = value.copy()
-            value["weekdays"] = [value.pop("weekday")]
-        return value
-
-    @field_validator("weekdays")
-    @classmethod
-    def sort_weekdays(cls, days: list[int]) -> list[int]:
-        if len(set(days)) != len(days):
-            raise ValueError("Select each weekday only once.")
-        return sorted(days)
-
-    @model_validator(mode="after")
-    def validate_effective_dates(self) -> Self:
-        if self.effective_end < self.effective_start:
-            raise ValueError("Last date must be on or after the first date.")
-        span = (self.effective_end - self.effective_start).days
-        if any((day - self.effective_start.weekday()) % 7 > span for day in self.weekdays):
-            raise ValueError("The dates must include at least one occurrence of every selected weekday.")
-        return self
-
-
-class ScheduleOut(ScheduleInput):
-    id: int
-    weekday: int
-
-
-class EventInput(TimedFields):
-    event_date: date
-
-
-class EventOut(EventInput):
-    id: int
-
-
-class TaskFields(PlannerFields):
-    due_date: date | None = None
-    show_on_calendar: bool = True
-    priority: TaskPriority = "normal"
-    color: PlannerColor = "lavender"
-
-
-class TaskInput(TaskFields):
-    completed: bool = False
-    status: TaskStatus | None = None
-
-    @model_validator(mode="after")
-    def validate_status(self) -> Self:
-        if self.status is not None and "completed" in self.model_fields_set and self.completed != (self.status == "completed"):
-            raise ValueError("Completion and task status must agree.")
-        return self
-
-
-class TaskOut(TaskFields):
-    id: int
-    completed: bool
-    status: TaskStatus
-
-
-class TaskCompletion(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    completed: bool
-
-
-class TaskStatusChange(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    status: TaskStatus
-
-
-class ScheduleOccurrence(BaseModel):
-    kind: Literal["schedule"] = "schedule"
-    day: date
-    item: ScheduleOut
-
-
-class EventOccurrence(BaseModel):
-    kind: Literal["event"] = "event"
-    day: date
-    item: EventOut
-
-
-class TaskOccurrence(BaseModel):
-    kind: Literal["task"] = "task"
-    day: date
-    item: TaskOut
-
-
-Occurrence = Annotated[ScheduleOccurrence | EventOccurrence | TaskOccurrence, Field(discriminator="kind")]
 DbSession = Annotated[Session, Depends(get_db)]
 PlannerUser = Annotated[User, Depends(current_user)]
 Record = TypeVar("Record", PlannerSchedule, PlannerEvent, PlannerTask)
-
-
-class PlannerOverview(BaseModel):
-    upcoming: list[Occurrence]
-    tasks: list[TaskOut]
 
 
 def owned_record(db: Session, model: type[Record], owner_id: int, record_id: int) -> Record:
@@ -283,15 +165,11 @@ def calendar_occurrences(
             PlannerSchedule.effective_end >= start,
         )
     )
-    occurrences: list[Occurrence] = []
-    for schedule in schedules:
-        first = max(start, schedule.effective_start)
-        last = min(end, schedule.effective_end)
-        item = ScheduleOut.model_validate(schedule)
-        for weekday in item.weekdays:
-            weekday_offset = (weekday - first.weekday()) % 7
-            for days in range(weekday_offset, (last - first).days + 1, 7):
-                occurrences.append(ScheduleOccurrence(day=first + timedelta(days=days), item=item))
+    occurrences: list[Occurrence] = [
+        occurrence
+        for schedule in schedules
+        for occurrence in schedule_occurrences(ScheduleOut.model_validate(schedule), start, end)
+    ]
 
     events = db.scalars(
         select(PlannerEvent).where(PlannerEvent.owner_id == owner_id, PlannerEvent.event_date.between(start, end))
@@ -310,22 +188,13 @@ def calendar_occurrences(
             if task.due_date is not None:
                 occurrences.append(TaskOccurrence(day=task.due_date, item=TaskOut.model_validate(task)))
 
-    return sorted(
-        occurrences,
-        key=lambda occurrence: (
-            occurrence.day,
-            getattr(occurrence.item, "start_time", None) or time.min,
-            occurrence.item.title.casefold(),
-            occurrence.kind,
-            occurrence.item.id,
-        ),
-    )
+    return sort_occurrences(occurrences)
 
 
 @router.get("/calendar", response_model=list[Occurrence])
 def get_calendar(start: date, end: date, db: DbSession, user: PlannerUser):
     if not 0 <= (end - start).days < 93:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Choose a range of up to 93 days.")
+        raise HTTPException(422, "Choose a range of up to 93 days.")
     return calendar_occurrences(db, user.id, start, end)
 
 
@@ -333,21 +202,13 @@ def get_calendar(start: date, end: date, db: DbSession, user: PlannerUser):
 def get_overview(db: DbSession, user: PlannerUser):
     now = datetime.now(MANILA)
     occurrences = calendar_occurrences(db, user.id, now.date(), now.date() + timedelta(days=60), include_tasks=False)
-    upcoming = []
-    for occurrence in occurrences:
-        end_time = getattr(occurrence.item, "end_time", None)
-        if occurrence.day != now.date() or end_time is None or end_time > now.time():
-            upcoming.append(occurrence)
-            if len(upcoming) == 4:
-                break
-
     tasks = db.scalars(
         select(PlannerTask)
         .where(PlannerTask.owner_id == user.id, PlannerTask.completed.is_(False))
         .order_by(PlannerTask.due_date.is_(None), PlannerTask.due_date, PlannerTask.id.desc())
         .limit(4)
     )
-    return PlannerOverview(upcoming=upcoming, tasks=[TaskOut.model_validate(task) for task in tasks])
+    return PlannerOverview(upcoming=upcoming_occurrences(occurrences, now), tasks=[TaskOut.model_validate(task) for task in tasks])
 
 
 @router.get("/schedules", response_model=list[ScheduleOut])
