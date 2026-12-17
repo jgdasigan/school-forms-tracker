@@ -266,6 +266,10 @@ def test_overview_uses_manila_time_and_task_order_across_query_pages(client, tab
     assert [item["title"] for item in overview["tasks"]] == expected_tasks
     open_task_calls = [call for call in query_calls if call["ExpressionAttributeValues"].get(":prefix") == "TASK_BOARD#0#"]
     assert [call["Limit"] for call in open_task_calls] == [4, 3, 2, 1]
+    query_calls.clear()
+    assert [item["title"] for item in client.get("tasks?open_only=true").json()] == expected_tasks
+    assert [call["Limit"] for call in query_calls] == [4, 3, 2, 1]
+    assert all(call["ExpressionAttributeValues"].get(":prefix") == "TASK_BOARD#0#" for call in query_calls)
     assert [item["title"] for item in client.get("tasks").json()] == expected_tasks + ["Undated", "Completed"]
 
 

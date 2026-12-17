@@ -3,11 +3,12 @@ from types import SimpleNamespace
 import pytest
 from fastapi import HTTPException
 
-pytest.importorskip("boto3")
+boto3 = pytest.importorskip("boto3")
+moto = pytest.importorskip("moto")
 
 from botocore.exceptions import ClientError
 
-from app import aws_staff
+from app import aws_staff, aws_staff_directory, aws_workspace
 from app.staff_domain import StaffInvitation
 
 
@@ -44,17 +45,35 @@ def groups(monkeypatch):
         yield from ({"Users": page} for page in users[GroupName])
 
     def get_paginator(operation):
-        assert operation == "list_users_in_group"
-        return SimpleNamespace(paginate=pages)
+        if operation == "list_users_in_group":
+            return SimpleNamespace(paginate=pages)
+        assert operation == "admin_list_groups_for_user"
+        return SimpleNamespace(paginate=lambda *, UserPoolId, Username: [{
+            "Groups": [{"GroupName": group} for group, group_pages in users.items()
+                       if any(user["Username"] == Username for page in group_pages for user in page)],
+        }])
+
+    def get_user(*, UserPoolId, Username):
+        user = next(user for group in users.values() for page in group for user in page if user["Username"] == Username)
+        return user | {"UserAttributes": user["Attributes"]}
 
     client = SimpleNamespace(
         get_paginator=get_paginator,
+        admin_get_user=get_user,
         exceptions=SimpleNamespace(ResourceNotFoundException=GroupNotFound),
     )
     monkeypatch.setenv("SMART_COGNITO_POOL_ID", "us-east-1_pool")
     monkeypatch.setattr(aws_staff, "cognito_client", lambda: client)
     monkeypatch.setattr(aws_staff, "staff_access_revoked", lambda _subject: False)
-    return users
+    with moto.mock_aws():
+        table = boto3.resource("dynamodb", region_name="us-east-1").create_table(
+            TableName="records",
+            KeySchema=[{"AttributeName": "pk", "KeyType": "HASH"}, {"AttributeName": "sk", "KeyType": "RANGE"}],
+            AttributeDefinitions=[{"AttributeName": "pk", "AttributeType": "S"}, {"AttributeName": "sk", "AttributeType": "S"}],
+            BillingMode="PAY_PER_REQUEST",
+        )
+        monkeypatch.setattr(aws_workspace, "records_table", lambda: table)
+        yield users
 
 
 def test_directory_uses_cognito_subs_and_consistent_role_precedence(groups):
@@ -71,6 +90,41 @@ def test_directory_uses_cognito_subs_and_consistent_role_precedence(groups):
 def test_an_administrator_only_pool_can_list_staff(groups):
     del groups["adviser"]
     assert [user.id for user in aws_staff.directory()] == ["overlap"]
+
+
+def test_directory_reuses_dynamodb_across_requests_and_updates_first_sign_in(groups, monkeypatch):
+    groups["adviser"][1].append(person("pending", "Pending", status="FORCE_CHANGE_PASSWORD"))
+    assert aws_staff._staff_member("pending").can_resend
+    assert {user.id for user in aws_staff.directory()} == {"overlap", "adviser", "pending"}
+
+    def only_targeted_calls(operation):
+        assert operation == "admin_list_groups_for_user"
+        return SimpleNamespace(paginate=lambda **_args: [{"Groups": [{"GroupName": "adviser"}]}])
+
+    monkeypatch.setattr(aws_staff.cognito_client(), "get_paginator", only_targeted_calls)
+    aws_staff_directory.DirectoryStore().mark_signed_in("pending")
+    pending = next(member for member in aws_staff._members() if member.profile.id == "pending")
+    assert pending.cognito_status == "CONFIRMED"
+    assert {user.id for user in aws_staff.directory()} == {"overlap", "adviser", "pending"}
+    # Resend still consults the live Cognito account rather than trusting a cached status.
+    groups["adviser"][1][-1]["UserStatus"] = "CONFIRMED"
+    with pytest.raises(HTTPException) as unavailable:
+        aws_staff.resend_invitation("pending", None)
+    assert unavailable.value.status_code == 409
+
+
+def test_directory_refresh_lease_serves_existing_snapshot_and_invalidation_reloads(groups, monkeypatch):
+    now = 100000
+    monkeypatch.setattr(aws_staff_directory, "time", lambda: now)
+    store = aws_staff_directory.DirectoryStore()
+    assert [user.id for user in aws_staff.directory()] == ["overlap", "adviser"]
+    now += aws_staff_directory.FRESH_SECONDS + 1
+    store.table.update_item(Key=store.pointer, UpdateExpression="SET refresh_until = :lease",
+                            ExpressionAttributeValues={":lease": now + 15})
+    groups["adviser"][1].append(person("new", "New Adviser"))
+    assert {user.id for user in aws_staff.directory()} == {"overlap", "adviser"}
+    store.invalidate()
+    assert {user.id for user in aws_staff.directory()} == {"overlap", "adviser", "new"}
 
 
 def test_resend_uses_canonical_username_and_only_allows_pending_staff(groups, monkeypatch):

@@ -44,9 +44,13 @@ def section_key(section_id: int) -> Key:
     return SECTIONS, f"{SECTION_PREFIX}{section_id}"
 
 
+def section_name_prefix(year_id: int) -> str:
+    return f"NAME#{year_id}#"
+
+
 def section_name_key(year_id: int, grade: int, name: str) -> Key:
     digest = sha256(name.casefold().encode()).hexdigest()
-    return SECTIONS, f"NAME#{year_id}#{grade}#{digest}"
+    return SECTIONS, f"{section_name_prefix(year_id)}{grade}#{digest}"
 
 
 def section_partition(section_id: int) -> str:
@@ -196,14 +200,18 @@ class AcademicStore:
             args["ExclusiveStartKey"] = cursor
 
     def year(self, year_id: int) -> dict | None:
-        year_id = int(year_id)
-        year_key = aws_workspace.year_key(year_id)
-        pointer_key = _item_key(aws_workspace.active_year_item(year_id))
-        rows = self._raw_many((_item_key(year_key), pointer_key))
-        item = rows.get(_item_key(year_key))
-        if item is None:
-            return None
-        return aws_workspace.year_view(item, rows.get(pointer_key, {}).get("year_id") == year_id).model_dump()
+        return self.years((year_id,)).get(int(year_id))
+
+    def years(self, year_ids: Iterable[int]) -> dict[int, dict]:
+        requested = {int(year_id) for year_id in year_ids}
+        if not requested:
+            return {}
+        keys = {year_id: _item_key(aws_workspace.year_key(year_id)) for year_id in requested}
+        pointer = (aws_workspace.YEARS_PARTITION, aws_workspace.ACTIVE_YEAR_KEY)
+        rows = self._raw_many((*keys.values(), pointer))
+        active_id = rows.get(pointer, {}).get("year_id")
+        return {year_id: aws_workspace.year_view(rows[key], year_id == active_id).model_dump()
+                for year_id, key in keys.items() if key in rows}
 
     def section(self, section_id: int) -> dict | None:
         return self.get(section_key(section_id))
@@ -223,7 +231,12 @@ class AcademicStore:
     ) -> list[dict]:
         rows: Iterable[dict]
         if ids is None:
-            rows = (row for _, row in self.query(SECTIONS, SECTION_PREFIX))
+            if year_id is None:
+                rows = (row for _, row in self.query(SECTIONS, SECTION_PREFIX))
+            else:
+                # The uniqueness pointers are written with each section, including migrated records.
+                references = self.query(SECTIONS, section_name_prefix(year_id))
+                rows = self.many(section_key(row["id"]) for _, row in references).values()
         else:
             rows = self.many(map(section_key, ids)).values()
         return sorted(
@@ -313,12 +326,15 @@ class AcademicStore:
         entries.update(((partition, key), value) for key, value in bundle.items() if key.startswith(prefix))
         yield from ((key, value) for key, value in sorted(entries.items()) if value is not None)
 
-    def enrollment_detail(self, record: dict, *, student: dict | None = None, section: dict | None = None) -> dict:
+    def enrollment_detail(
+        self, record: dict, *, student: dict | None = None, section: dict | None = None,
+        year: dict | None = None, include_next_enrollment: bool = True,
+    ) -> dict:
         from .aws_academic_domain import student_age
 
         student = student if student is not None else self.student(record["lrn"])
         section = section if section is not None else self.section(record["section_id"])
-        year = self.year(record["year_id"])
+        year = year if year is not None else self.year(record["year_id"])
         rows = tuple(self.enrollment_entries(record["id"]))
 
         def entries(prefix):
@@ -328,7 +344,7 @@ class AcademicStore:
         manual_months = sorted(map(_attendance, entries(MONTH_PREFIX)), key=lambda row: (row["term"], row["month"]))
         workbook_months = list(map(_attendance, entries(WORKBOOK_PREFIX)))
         next_id = record["next_enrollment_id"]
-        next_record = self.enrollment(next_id) if next_id is not None else None
+        next_record = self.enrollment(next_id) if include_next_enrollment and next_id is not None else None
         average = record["general_average"]
         return {
             **enrollment_summary(record, student),
@@ -358,8 +374,36 @@ class AcademicStore:
             records = [record for record in records if record["section_id"] in sections]
         student = self.student(lrn) if records else None
         return [
-            self.enrollment_detail(record, student=student, section=sections.get(record["section_id"]))
+            self.enrollment_detail(record, student=student, section=sections.get(record["section_id"]), include_next_enrollment=False)
             for record in records
+        ]
+
+    def class_form_histories(self, students: Iterable[dict], staff: aws_workspace.StaffIdentity) -> list[list[dict]]:
+        learners = list(students)
+        # History pointers are keyed by learner; everything they reference can be loaded in batches.
+        enrolled = {
+            student["lrn"]: [enrollment_key(row["id"]) for _, row in self.query(student_key(student["lrn"])[0], YEAR_PREFIX)]
+            for student in learners
+        }
+        records = {key: record for key, record in self.many(key for keys in enrolled.values() for key in keys).items()
+                   if record["locked"]}
+        sections = {section["id"]: section for section in self.sections(
+            staff, ids=(record["section_id"] for record in records.values()),
+        )}
+        years = self.years(record["year_id"] for record in records.values() if record["section_id"] in sections)
+        return [
+            [
+                self.enrollment_detail(
+                    record, student=student, section=sections[record["section_id"]],
+                    year=years[record["year_id"]], include_next_enrollment=False,
+                )
+                for record in sorted(
+                    (records[key] for key in enrolled[student["lrn"]] if key in records),
+                    key=lambda row: row["year_id"],
+                )
+                if record["section_id"] in sections
+            ]
+            for student in learners
         ]
 
     def begin(self) -> "AcademicMutation":

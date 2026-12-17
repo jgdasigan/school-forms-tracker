@@ -166,6 +166,11 @@
 .picker-day[data-focus-visible] { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
 .picker-day[data-selected][data-focus-visible] { outline-color: var(--button-text); }
 .picker-day[data-selected] { background: var(--accent); color: var(--button-text); font-weight: 750; }
+.picker-range-calendar .picker-day[data-selected] { background: var(--accent-soft); color: var(--accent); }
+.picker-range-calendar .picker-day[data-selected]:is([data-selection-start], [data-selection-end]) {
+  background: color-mix(in srgb, var(--accent) 15%, var(--accent-soft));
+}
+.picker-range-calendar .picker-day[data-selected][data-focus-visible] { outline-color: var(--accent); }
 .picker-day[data-disabled] { color: var(--muted); opacity: .5; cursor: default; }
 .picker-shortcuts { display: flex; justify-content: flex-end; gap: .4rem; border-top: 1px solid var(--line); margin-top: .35rem; padding-top: .28rem; }
 .picker-text-action {

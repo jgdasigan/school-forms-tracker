@@ -382,8 +382,8 @@ def delete_event(record_id: int, store: Store):
 
 
 @router.get("/tasks", response_model=list[TaskOut])
-def list_tasks(store: Store):
-    return store.list_tasks()
+def list_tasks(store: Store, open_only: bool = False):
+    return store.next_open_tasks() if open_only else store.list_tasks()
 
 
 @router.post("/tasks", response_model=TaskOut, status_code=status.HTTP_201_CREATED)

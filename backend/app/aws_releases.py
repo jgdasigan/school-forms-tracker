@@ -1,6 +1,6 @@
 import logging
 import secrets
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from itertools import islice
 from typing import Annotated, Literal
 
@@ -15,9 +15,9 @@ from .aws_forms import PDF_TYPE, sf10_bytes, temporary_pdf
 from .aws_release_storage import AUDIT, QUEUE, ReleaseConflict, ReleaseStore, request_key, timeline_key, timeline_partition
 from .aws_workspace import Registrar, StaffProfile
 from .release_domain import (
-    DownloadLookup, EventView, HistoryDescription, Intake, IntakeOptions, LearnerMatch, LearnerReference, PublicIntake,
+    AUDIT_SEARCH_FIELDS, DownloadLookup, EventView, HistoryDescription, Intake, IntakeOptions, LearnerMatch, LearnerReference, PublicIntake,
     PublicRequestDetails, Receipt, ReleaseAuditView, ReleaseDelivery, RequestView, StaffIntake, Status, StatusLookup,
-    StatusUpdate, mask_person_name, new_reference, transitions,
+    StatusUpdate, audit_date_bounds, mask_person_name, new_reference, transitions,
 )
 
 router = APIRouter(tags=["SF10 releases"])
@@ -179,19 +179,45 @@ def staff_intake(data: StaffIntake, _user: Registrar, actor: Actor, store: Store
 
 @router.get("/requests", response_model=list[RequestView])
 def queue(_user: Registrar, store: Store, status: Status | None = None, offset: Offset = 0, limit: Limit = 25,
-          q: Annotated[str, Query(max_length=160)] = "", order: Literal["oldest", "newest"] = "newest"):
+          q: Annotated[str, Query(max_length=160)] = "", order: Literal["oldest", "newest"] = "newest",
+          include_released: bool = True):
+    if not include_released and status == "Released":
+        return []
     needle = q.strip().casefold()
+    entries = store.query(
+        QUEUE, ascending=order == "oldest", status=status, include_released=include_released,
+        max_items=offset + limit if include_released and status is None and not needle else None,
+    )
     matches = (
-        entry for entry in store.query(QUEUE, ascending=order == "oldest")
-        if (status is None or entry["status"] == status)
-        and (not needle or any(needle in entry[field].casefold() for field in ("full_name", "lrn", "ticket")))
+        entry for entry in entries
+        if not needle or any(needle in entry[field].casefold() for field in ("full_name", "lrn", "ticket"))
     )
     return list(islice(matches, offset, offset + limit))
 
 
+@router.get("/requests/{request_id}", response_model=RequestView)
+def request_details(request_id: int, _user: Registrar, store: Store):
+    return store.request(request_id)
+
+
 @router.get("/release-audit", response_model=list[ReleaseAuditView])
-def release_audit(_user: Registrar, store: Store, offset: Offset = 0, limit: Limit = 25):
-    return list(islice(store.query(AUDIT, ascending=False), offset, offset + limit))
+def release_audit(
+    _user: Registrar, store: Store, offset: Offset = 0, limit: Limit = 25,
+    q: Annotated[str, Query(max_length=160)] = "", start: date | None = None, end: date | None = None,
+):
+    first, last = audit_date_bounds(start, end)
+    needle = q.strip().casefold()
+    # Sort keys include fractional seconds and an ID, so a bare midnight boundary excludes that next day.
+    entries = store.query(
+        AUDIT, ascending=False, max_items=None if needle else offset + limit,
+        start_key=first.isoformat(timespec="seconds").removesuffix("+00:00") if first else None,
+        end_key=last.isoformat(timespec="seconds").removesuffix("+00:00") if last else None,
+    )
+    matches = (
+        entry for entry in entries
+        if not needle or any(needle in (entry.get(field) or "").casefold() for field in AUDIT_SEARCH_FIELDS)
+    )
+    return list(islice(matches, offset, offset + limit))
 
 
 @router.get("/release-audit/{request_id}/pdf")

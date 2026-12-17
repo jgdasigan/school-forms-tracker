@@ -19,22 +19,46 @@ const { answerSmartQuestion } = await vite.ssrLoadModule('/src/askSmart.ts')
 const { filterStaffDirectory } = await vite.ssrLoadModule('/src/staffDirectory.ts')
 const { academicRecordLink, academicRecordSelection } = await vite.ssrLoadModule('/src/academicNavigation.ts')
 const { Overview } = await vite.ssrLoadModule('/src/Overview.tsx')
+const { ReleaseAudit, Requests } = await vite.ssrLoadModule('/src/Requests.tsx')
 
 function tabs(role, view) {
   const sidebar = renderToStaticMarkup(createElement(StaffNavigation, { role, view, onNavigate() {} }))
   return [...sidebar.matchAll(/href="#\/([^"]+)"/g)].map(([, view]) => view)
 }
 
-test('advisers see only their four modules and restricted deep links fall back to their masterlist', () => {
-  assert.deepEqual(tabs('adviser', 'monitoring'), ['records', 'grades', 'forms', 'monitoring'])
-  assert.equal(accessibleStaffView('monitoring', 'adviser'), 'monitoring')
-  for (const view of ['setup', 'advisers', 'promotion', 'releases', 'audit', 'calendar', 'tasks']) {
+test('advisers see their planner and grouped student records without admin-only links', () => {
+  const views = ['overview', 'calendar', 'tasks', 'records', 'grades', 'promotion', 'forms']
+  assert.deepEqual(tabs('adviser', 'promotion'), views)
+  const sidebar = renderToStaticMarkup(createElement(StaffNavigation, { role: 'adviser', view: 'promotion', onNavigate() {} }))
+  assert.match(sidebar, /href="#\/tasks"[^]*aria-labelledby="nav-student-records"[^]*href="#\/records"[^]*Student Masterlist[^]*href="#\/promotion" aria-current="page"/)
+  assert.match(sidebar, /Forms Management<\/p><a href="#\/forms"[^]*DepEd Form Generation/)
+  assert.doesNotMatch(sidebar, /Class &amp; Student Management|Student Record Monitoring/)
+  for (const view of views) assert.equal(accessibleStaffView(view, 'adviser'), view)
+  assert.equal(accessibleStaffView('monitoring', 'adviser'), 'promotion')
+  for (const view of ['setup', 'advisers', 'releases', 'audit']) {
     assert.equal(accessibleStaffView(view, 'adviser'), 'records')
     assert.equal(accessibleStaffView(view, 'registrar'), view)
   }
+})
+
+test('registrars see planner links below Dashboard and SF10 tools under Academic Records', () => {
   assert.deepEqual(tabs('registrar', 'setup'), [
-    'overview', 'releases', 'audit', 'setup', 'advisers', 'records', 'promotion', 'grades', 'forms', 'calendar', 'tasks',
+    'overview', 'calendar', 'tasks', 'setup', 'advisers', 'records', 'promotion', 'grades', 'forms', 'releases', 'audit',
   ])
+  const sidebar = renderToStaticMarkup(createElement(StaffNavigation, { role: 'registrar', view: 'audit', onNavigate() {} }))
+  assert.doesNotMatch(sidebar, /My Workspace|Forms Management/)
+  assert.match(sidebar, /Academic Records[^]*href="#\/releases"[^]*href="#\/audit" aria-current="page"/)
+})
+
+test('the SF10 workspace separates the active queue and released requests from the searchable audit page', () => {
+  const queue = renderToStaticMarkup(createElement(Requests))
+  assert.match(queue, /Release queue[^]*Released requests/)
+  assert.match(queue, /queue-column-headings[^]*Queue #[^]*Learner[^]*Request type[^]*Submitted[^]*Last updated[^]*Status/)
+  assert.doesNotMatch(renderToStaticMarkup(createElement(Requests, { dashboard: true })), /queue-column-headings/)
+  assert.doesNotMatch(queue, /Search release records/)
+  const audit = renderToStaticMarkup(createElement(ReleaseAudit))
+  assert.match(audit, /Reports &amp; Audit[^]*Search release records/)
+  assert.match(audit, /Release date range|Loading date filter/)
 })
 
 test('staff search combines name, email, and section with the selected grade', () => {
@@ -67,12 +91,27 @@ test('adviser dashboard shows the selected academic year and opens records for t
     yearsLoading: false,
     onSelectYear() {},
   }))
-  assert.match(dashboard, /Academic year/)
-  assert.match(dashboard, /Classes assigned to you in 2025–2026/)
-  for (const view of ['records', 'forms', 'monitoring']) {
+  assert.match(dashboard, /<fieldset class="welcome-year-picker"><legend aria-hidden="true">[^<]+<\/legend>/)
+  assert.match(dashboard, /aria-label="Academic year"/)
+  assert.match(dashboard, /<option value="2" selected="">2025–2026<\/option>/)
+  assert.match(dashboard, /My class sections/)
+  for (const view of ['records', 'forms', 'grades']) {
     assert.ok(dashboard.includes(`href="#/${view}?year_id=2"`))
   }
-  assert.doesNotMatch(dashboard, /Manage this school year|href="#\/setup"/)
+  assert.match(dashboard, />Grade Management<\/strong>/)
+  assert.doesNotMatch(dashboard, /Manage this school year|href="#\/(?:setup"|promotion\b)/)
+})
+
+test('administrator dashboard links to Promotion & Sectioning instead of My week', () => {
+  const dashboard = renderToStaticMarkup(createElement(Overview, {
+    user: { id: 'one', name: 'Maria Santos', role: 'registrar' },
+    years: [],
+    yearsLoading: false,
+    onSelectYear() {},
+  }))
+  const shortcuts = dashboard.match(/<nav[^>]+aria-label="Dashboard shortcuts">([^]*?)<\/nav>/)?.[1] ?? ''
+  assert.match(shortcuts, /href="#\/promotion"[^]*>Promotion &amp; Sectioning<\/strong>/)
+  assert.doesNotMatch(shortcuts, /My week|href="#\/calendar"/)
 })
 
 test('adviser class links round trip the year and section and reject invalid IDs', () => {
@@ -84,13 +123,23 @@ test('adviser class links round trip the year and section and reject invalid IDs
   assert.deepEqual(academicRecordSelection('section_id=17'), { yearId: undefined, sectionId: undefined })
 })
 
-test('adviser help links stay within the adviser workspace', async () => {
+test('adviser help links include promotion review and the personal planner', async (t) => {
   const signal = new AbortController().signal
   const forms = await answerSmartQuestion('How do I generate an SF10?', 'adviser', signal)
   assert.match(forms.text, /locked records from sections assigned to you/)
   assert.equal(forms.links[0].to, '#/forms')
   const monitoring = await answerSmartQuestion('How do I monitor student records?', 'adviser', signal)
-  assert.equal(monitoring.links[0].to, '#/monitoring')
+  assert.equal(monitoring.links[0].to, '#/grades')
+  const promotion = await answerSmartQuestion('How do I review promotion decisions?', 'adviser', signal)
+  assert.match(promotion.text, /administrator locks grades/)
+  assert.equal(promotion.links[0].to, '#/promotion')
+  const calendar = await answerSmartQuestion('How do I use my calendar?', 'adviser', signal)
+  assert.equal(calendar.links[0].to, '#/calendar')
+  t.mock.method(globalThis, 'fetch', async url => {
+    assert.equal(url, '/api/planner/overview')
+    return Response.json({ tasks: [{ title: 'Review workbooks', due_date: null }] })
+  })
   const tasks = await answerSmartQuestion('Show my upcoming tasks', 'adviser', signal)
-  assert.equal(tasks.links, undefined)
+  assert.equal(tasks.links[0].to, '#/tasks')
+  assert.deepEqual(tasks.items, ['Review workbooks · No deadline'])
 })

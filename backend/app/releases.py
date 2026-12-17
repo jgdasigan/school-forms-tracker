@@ -1,9 +1,9 @@
 import secrets
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
-from sqlalchemy import DateTime, ForeignKey, LargeBinary, String, case, func, select, update
+from sqlalchemy import DateTime, ForeignKey, LargeBinary, String, case, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, Session, column_property, mapped_column, undefer
 
@@ -11,9 +11,9 @@ from . import academic, forms
 from .auth import User, require_registrar
 from .db import Base, get_db
 from .release_domain import (
-    REFERENCE_ALPHABET, DownloadLookup, EventView, HistoryDescription, Intake, IntakeOptions, LearnerMatch,
+    AUDIT_SEARCH_FIELDS, REFERENCE_ALPHABET, DownloadLookup, EventView, HistoryDescription, Intake, IntakeOptions, LearnerMatch,
     LearnerReference, PublicIntake, PublicRequestDetails, Receipt, ReleaseAuditView, ReleaseDelivery, RequestView,
-    StaffIntake, Status, StatusLookup, StatusUpdate, mask_person_name, new_reference, transitions,
+    StaffIntake, Status, StatusLookup, StatusUpdate, audit_date_bounds, mask_person_name, new_reference, transitions,
 )
 from .release_mail import send_status_email, smtp_settings
 
@@ -207,10 +207,13 @@ def queue(
     limit: Annotated[int, Query(ge=1, le=100)] = 25,
     q: Annotated[str, Query(max_length=160)] = "",
     order: Literal["oldest", "newest"] = "newest",
+    include_released: bool = True,
 ):
     query = select(ReleaseRequest).options(undefer(ReleaseRequest.last_updated_at))
     if status:
         query = query.where(ReleaseRequest.status == status)
+    if not include_released:
+        query = query.where(ReleaseRequest.status != "Released")
     if q.strip():
         term = q.strip()
         query = query.where(
@@ -225,14 +228,30 @@ def queue(
     return db.scalars(query.offset(offset).limit(limit)).all()
 
 
+@router.get("/requests/{request_id}", response_model=RequestView)
+def request_details(
+    request_id: int,
+    db: Annotated[Session, Depends(get_db)],
+    _user: Annotated[User, Depends(require_registrar)],
+):
+    entry = db.get(ReleaseRequest, request_id, options=(undefer(ReleaseRequest.last_updated_at),))
+    if entry is None:
+        raise HTTPException(404, "Request not found.")
+    return entry
+
+
 @router.get("/release-audit", response_model=list[ReleaseAuditView])
 def release_audit(
     db: Annotated[Session, Depends(get_db)],
     _user: Annotated[User, Depends(require_registrar)],
     offset: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=100)] = 25,
+    q: Annotated[str, Query(max_length=160)] = "",
+    start: date | None = None,
+    end: date | None = None,
 ):
-    return db.execute(
+    first, last = audit_date_bounds(start, end)
+    query = (
         select(
             ReleaseRequest.id, ReleaseRequest.ticket, ReleaseRequest.released_at, ReleaseRequest.releasing_staff,
             ReleaseRequest.recipient, ReleaseRequest.recipient_contact,
@@ -240,8 +259,15 @@ def release_audit(
             .exists().label("pdf_available"),
         )
         .where(ReleaseRequest.status == "Released", ReleaseRequest.released_at.is_not(None))
-        .order_by(ReleaseRequest.released_at.desc(), ReleaseRequest.id.desc())
-        .offset(offset).limit(limit)
+    )
+    if first is not None:
+        query = query.where(ReleaseRequest.released_at >= first)
+    if last is not None:
+        query = query.where(ReleaseRequest.released_at < last)
+    if term := q.strip():
+        query = query.where(or_(*(getattr(ReleaseRequest, field).icontains(term, autoescape=True) for field in AUDIT_SEARCH_FIELDS)))
+    return db.execute(
+        query.order_by(ReleaseRequest.released_at.desc(), ReleaseRequest.id.desc()).offset(offset).limit(limit),
     ).mappings().all()
 
 

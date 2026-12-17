@@ -315,3 +315,5 @@ def test_preview_uses_manila_today_and_skips_ended_events_and_completed_tasks(cl
     assert [entry["item"]["title"] for entry in overview["upcoming"]] == ["New Year", "Later today"]
     assert [task["title"] for task in overview["tasks"]] == ["New Year deadline", "Undated"]
     assert overview["tasks"][0]["due_date"] == "2027-01-01"
+    assert client.get("tasks?open_only=true").json() == overview["tasks"]
+    assert len(client.get("tasks").json()) == 3

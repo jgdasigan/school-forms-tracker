@@ -12,7 +12,6 @@ const links = {
   records: { label: 'Open Student Masterlist', to: '#/records' },
   grades: { label: 'Open Grade Management', to: '#/grades' },
   forms: { label: 'Open DepEd Forms', to: '#/forms' },
-  monitoring: { label: 'Open Student Record Monitoring', to: '#/monitoring' },
   promotion: { label: 'Open Promotion & Sectioning', to: '#/promotion' },
   releases: { label: 'Open SF10 Requests & Releases', to: '#/releases' },
   tasks: { label: 'Open Task Board', to: '#/tasks' },
@@ -24,7 +23,7 @@ export const smartPrompts = (role: User['role']) => [
   'Summarize class sections',
   'How do I generate an SF9?',
   learnerPrompt,
-  role === 'registrar' ? 'Show pending SF10 requests' : 'How do I monitor student records?',
+  role === 'registrar' ? 'Show pending SF10 requests' : 'How do I review promotion decisions?',
 ]
 
 type Learner = { full_name: string; school_year: string; grade_level: number; section_name: string; locked: boolean }
@@ -103,7 +102,8 @@ export async function answerSmartQuestion(question: string, role: User['role'], 
   if (/\b(?:sections?|classes|academic year|school year)\b/i.test(text) && !/\b(?:create|set up|activate|assign)\b/i.test(text)) {
     return summarizeSections(admin, signal)
   }
-  if (admin && /\b(?:tasks?|deadlines?)\b/i.test(text)) {
+  if (/\bcalendar\b/i.test(text)) return { text: 'Use My Calendar to view recurring classes and events. To see a task deadline there, turn on its calendar option in Task Board.', links: [links.calendar] }
+  if (/\b(?:tasks?|deadlines?)\b/i.test(text)) {
     const { tasks } = await api<{ tasks: { title: string; due_date: string | null }[] }>('/planner/overview', { signal })
     return {
       title: 'Your next open tasks',
@@ -112,20 +112,19 @@ export async function answerSmartQuestion(question: string, role: User['role'], 
       links: [links.tasks],
     }
   }
-  if (admin && /\bcalendar\b/i.test(text)) return { text: 'Use My Calendar to view recurring classes and events. To see a task deadline there, turn on its calendar option in Task Board.', links: [links.calendar] }
   if (!admin && /\b(?:monitor(?:ing)?|student records)\b/i.test(text)) return {
-    text: 'Open Student Record Monitoring and select an assigned section and learner to review term submissions, grades, and attendance.',
-    links: [links.monitoring],
+    text: 'Open Grade Management and choose an assigned section and learner to review term grades and attendance.',
+    links: [links.grades],
   }
   if (/\b(?:promotion|lock|final grades)\b/i.test(text)) return admin
     ? { text: 'Open Promotion & Sectioning, review the learner’s final grades, and choose Lock final grades. Type “confirm” to lock the record before assigning the next section.', links: [links.promotion] }
-    : { text: 'An Administrator reviews and locks final grades in Promotion & Sectioning. You can check your grade submissions in Grade Management.', links: [links.grades] }
+    : { text: 'Open Promotion & Sectioning to review final grades and placement for your assigned learners. An administrator locks grades and confirms next-year placement.', links: [links.promotion] }
   if (/\b(?:masterlists?|rosters?)\b/i.test(text)) return {
     text: 'Choose Upload masterlist in Student Masterlist, select the year and section, then upload an Excel file. SMART uses the learner’s 12-digit LRN to match existing profiles.',
     links: [links.records],
   }
   if (/\b(?:grades?|sf2|attendance|terms?)\b/i.test(text)) return {
-    text: 'Choose the school year, section, and term in Grade Management. Download the pre-filled template or use Upload grades and attendance to submit your workbook.',
+    text: 'Choose the school year, section, and term in Grade Management to review or edit learner records. Use Upload masterlist in Student Masterlist to import workbook grades and attendance.',
     links: [links.grades],
   }
   if (admin && /\b(?:set up|setup|year|sections?|assign)\b/i.test(text)) return {
@@ -133,7 +132,7 @@ export async function answerSmartQuestion(question: string, role: User['role'], 
     links: [links.setup],
   }
   return {
-    text: `I can look up learners, summarize class sections, and help with grades, school forms, or ${admin ? 'your planner' : 'student record monitoring'}. Try one of these:`,
+    text: 'I can look up learners, summarize class sections, and help with grades, school forms, or your planner. Try one of these:',
     items: smartPrompts(role),
   }
 }

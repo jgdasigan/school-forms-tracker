@@ -72,7 +72,11 @@ class ReleaseStore:
         reference = self.get(reference_key(ticket.upper()))
         return self.get(request_key(int(reference["id"]))) if reference else None
 
-    def query(self, partition: str, prefix: str = "", *, ascending: bool = True) -> Iterator[dict]:
+    def query(
+        self, partition: str, prefix: str = "", *, ascending: bool = True,
+        max_items: int | None = None, status: str | None = None, include_released: bool = True,
+        start_key: str | None = None, end_key: str | None = None,
+    ) -> Iterator[dict]:
         params = {
             "KeyConditionExpression": "pk = :partition",
             "ExpressionAttributeValues": {":partition": partition},
@@ -82,9 +86,32 @@ class ReleaseStore:
         if prefix:
             params["KeyConditionExpression"] += " AND begins_with(sk, :prefix)"
             params["ExpressionAttributeValues"][":prefix"] = prefix
+        elif start_key is not None and end_key is not None:
+            params["KeyConditionExpression"] += " AND sk BETWEEN :start AND :end"
+            params["ExpressionAttributeValues"].update({":start": start_key, ":end": end_key})
+        elif start_key is not None:
+            params["KeyConditionExpression"] += " AND sk >= :start"
+            params["ExpressionAttributeValues"][":start"] = start_key
+        elif end_key is not None:
+            params["KeyConditionExpression"] += " AND sk < :end"
+            params["ExpressionAttributeValues"][":end"] = end_key
+        if status is not None:
+            params["FilterExpression"] = "#status = :status"
+        elif not include_released:
+            params["FilterExpression"] = "#status <> :status"
+            status = "Released"
+        if status is not None:
+            params["ExpressionAttributeNames"] = {"#status": "status"}
+            params["ExpressionAttributeValues"][":status"] = status
         while True:
+            if max_items is not None:
+                if max_items <= 0:
+                    return
+                params["Limit"] = max_items
             page = self.table.query(**params)
             yield from page["Items"]
+            if max_items is not None:
+                max_items -= len(page["Items"])
             if not (cursor := page.get("LastEvaluatedKey")):
                 return
             params["ExclusiveStartKey"] = cursor

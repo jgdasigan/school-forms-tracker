@@ -30,6 +30,7 @@ LAMBDA_SOURCES = (
     "app/aws_releases.py",
     "app/aws_spreadsheets.py",
     "app/aws_staff.py",
+    "app/aws_staff_directory.py",
     "app/aws_transfers.py",
     "app/aws_workspace.py",
     "app/ecr.py",

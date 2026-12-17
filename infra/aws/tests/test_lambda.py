@@ -71,6 +71,7 @@ class InMemoryRecordsTable:
 class LambdaWorkspaceTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch("app.aws_workspace.records_table", return_value=InMemoryRecordsTable()))
+        self.enterContext(patch.dict("os.environ", {"SMART_COGNITO_POOL_ID": "us-east-1_pool"}))
 
     def test_public_health(self):
         response = invoke("/api/health")

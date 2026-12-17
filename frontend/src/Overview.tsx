@@ -1,5 +1,5 @@
 import { lazy, Suspense, type ReactNode } from 'react'
-import { ArrowRight, ArrowUpRight, CalendarDays, ClipboardCheck, FileStack, FolderOpen, ListChecks, School } from 'lucide-react'
+import { ArrowRight, ArrowUpRight, CalendarDays, ClipboardCheck, FileSpreadsheet, FileStack, FolderOpen, GraduationCap, School } from 'lucide-react'
 import { academicRecordLink } from './academicNavigation'
 import type { User } from './api'
 import { Dropdown } from './components/Pickers'
@@ -24,10 +24,13 @@ export function Overview({ user, year, years, yearsLoading, onSelectYear }: {
       <div className="welcome-copy">
         <p className="eyebrow">{date}</p>
         <h2>Welcome, {user.name.split(/\s+/)[0]}<span>.</span></h2>
-        {adviser ? <Dropdown className="welcome-year-picker" label="Academic year" value={year?.id}
-          disabled={!years.length} placeholder={yearsLoading ? 'Loading academic years…' : 'No academic years available'}
-          options={years.map(option => ({ value: option.id, label: option.name }))}
-          onChange={value => { if (value) onSelectYear(Number(value)) }} />
+        {adviser ? <fieldset className="welcome-year-picker">
+          <legend aria-hidden="true">A.Y.</legend>
+          <Dropdown aria-label="Academic year" value={year?.id} disabled={!years.length}
+            placeholder={yearsLoading ? 'Loading academic years…' : 'No academic years available'}
+            options={years.map(option => ({ value: option.id, label: option.name }))}
+            onChange={value => { if (value) onSelectYear(Number(value)) }} />
+        </fieldset>
           : <>
             {year ? <p className="welcome-academic-year">Academic year {year.name}</p>
               : <p className="welcome-empty-copy">Create a school year to start organizing sections and student records.</p>}
@@ -46,16 +49,14 @@ export function Overview({ user, year, years, yearsLoading, onSelectYear }: {
       <QuickTile icon={<FolderOpen size={19} />} tone="lavender" title="Student masterlist" description="Learner records and class lists" href={academicRecordLink('records', recordsYearId)} />
       <QuickTile icon={<FileStack size={19} />} tone="peach" title="Access DepEd forms" description="School forms and reports" href={academicRecordLink('forms', recordsYearId)} />
       {adviser
-        ? <QuickTile icon={<ListChecks size={19} />} tone="mint" title="Student record monitoring" description="Review grades and attendance" href={academicRecordLink('monitoring', recordsYearId)} />
-        : <QuickTile icon={<CalendarDays size={19} />} tone="mint" title="My week" description="Classes, events, and deadlines" href="#/calendar" />}
+        ? <QuickTile icon={<FileSpreadsheet size={19} />} tone="mint" title="Grade Management" description="Review learner grades and attendance" href={academicRecordLink('grades', recordsYearId)} />
+        : <QuickTile icon={<GraduationCap size={19} />} tone="mint" title="Promotion & Sectioning" description="Review final grades and assign next-year sections" href="#/promotion" />}
     </nav>
     <div className="dashboard-panels">
-      {adviser ? <AdviserClasses year={year} yearsLoading={yearsLoading} /> : <>
-        <Requests dashboard />
-        <Suspense fallback={<div className="panel empty-state" role="status"><p>Loading planner…</p></div>}>
-          <PlannerPreview />
-        </Suspense>
-      </>}
+      {adviser ? <AdviserClasses year={year} yearsLoading={yearsLoading} /> : <Requests dashboard />}
+      <Suspense fallback={<div className="panel empty-state" role="status"><p>Loading planner…</p></div>}>
+        <PlannerPreview />
+      </Suspense>
     </div>
   </>
 }
@@ -72,8 +73,7 @@ function AdviserClasses({ year, yearsLoading }: { year?: Year; yearsLoading: boo
       {classes.data.map(section => <li key={section.id}>
         <a className="dashboard-section-link" href={academicRecordLink('records', year?.id, section.id)}>
           <span className="tile-icon lavender"><School size={17} aria-hidden="true" /></span>
-          <span className="dashboard-list-copy"><strong>{section.name}</strong><small>Grade {section.grade_level}</small></span>
-          <ArrowUpRight size={15} aria-hidden="true" />
+          <strong className="dashboard-list-copy">Grade {section.grade_level} · {section.name}</strong>
         </a>
       </li>)}
     </ul>
@@ -82,8 +82,8 @@ function AdviserClasses({ year, yearsLoading }: { year?: Year; yearsLoading: boo
   }
   return <section className="panel dashboard-activity">
     <div className="panel-heading">
-      <div><h2>My class sections</h2><p>{year ? `Classes assigned to you in ${year.name}.` : 'Classes assigned to you by academic year.'}</p></div>
-      {year && <a className="button text" href={academicRecordLink('records', year.id)}>Open records <ArrowUpRight size={15} aria-hidden="true" /></a>}
+      <div><h2>My class sections</h2></div>
+      {/* {year && <a className="button text" href={academicRecordLink('records', year.id)}>Open records <ArrowUpRight size={15} aria-hidden="true" /></a>} */}
     </div>
     {content}
   </section>

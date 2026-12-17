@@ -1,6 +1,8 @@
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
+from functools import cache
 
 from openpyxl import Workbook
 from openpyxl.utils import get_column_letter
@@ -36,6 +38,9 @@ class EcrClass:
 class ParsedTerm:
     rows: list[SheetRow]
     skipped_heading_ranges: list[str]
+
+
+LoadRoster = Callable[[], dict[str, SheetRow]]
 
 
 def _text(value: object) -> str:
@@ -141,15 +146,22 @@ def read_masterlist(workbook: Workbook, target: EcrClass) -> list[SheetRow] | No
     return list(_roster(workbook, target).values())
 
 
+def workbook_roster(workbook: Workbook, target: EcrClass) -> LoadRoster:
+    # Keep attendance and grade validation in order without streaming INPUT DATA twice.
+    return cache(lambda: _roster(workbook, target))
+
+
 def read_sf9_signatories(workbook: Workbook) -> dict[str, str]:
     if INPUT_SHEET not in workbook.sheetnames:
         return {}
     sheet = workbook[INPUT_SHEET]
     validation = SpreadsheetValidation(INPUT_SHEET)
     names = {}
-    for row, field in ((19, "school_head_name"), (26, "adviser_name")):
+    signatories = {19: "school_head_name", 26: "adviser_name"}
+    for row, (cell,) in enumerate(sheet.iter_rows(min_row=19, max_row=26, min_col=6, max_col=6), 19):
+        if not (field := signatories.get(row)):
+            continue
         address = f"F{row}"
-        cell = sheet[address]
         if cell.value is None:
             continue
         if cell.data_type in {"f", "e"} or not isinstance(cell.value, str):
@@ -195,10 +207,10 @@ def _is_group_heading(label: object, name: object, lrn: object) -> bool:
     return _text(label) in {"male", "female"} and not (_text(name) or _text(lrn))
 
 
-def grade_terms(workbook: Workbook) -> list[int]:
+def grade_terms(workbook: Workbook, *, only: int | None = None) -> list[int]:
     return [
         term for term, name in TERM_SHEETS.items()
-        if name in workbook.sheetnames and any(
+        if (only is None or term == only) and name in workbook.sheetnames and any(
             not _is_group_heading(row[1], row[2], row[5]) and any(_text(value) for value in row[10:19])
             for row in workbook[name].iter_rows(min_row=15, max_row=115, max_col=19, values_only=True)
         )
@@ -214,7 +226,7 @@ def has_attendance(workbook: Workbook) -> bool:
     )
 
 
-def read_attendance(workbook: Workbook, target: EcrClass) -> list[SheetRow]:
+def read_attendance(workbook: Workbook, target: EcrClass, *, load_roster: LoadRoster | None = None) -> list[SheetRow]:
     if ATTENDANCE_SHEET not in workbook.sheetnames:
         return []
     # Read-only worksheets stream from the beginning on each cell lookup.
@@ -237,7 +249,7 @@ def read_attendance(workbook: Workbook, target: EcrClass) -> list[SheetRow]:
         "The attendance sheet layout wasn’t recognized. Use the original ATTENDANCE RECORD SUMMARY sheet.",
         code="invalid_workbook_attendance",
     )
-    roster = _roster(workbook, target)
+    roster = load_roster() if load_roster else _roster(workbook, target)
     school_days = rows.get(117, empty_row)[5:16]
     result = []
     seen = set()
@@ -271,15 +283,18 @@ def read_attendance(workbook: Workbook, target: EcrClass) -> list[SheetRow]:
     return result
 
 
-def read_grade_workbook(workbook: Workbook, target: EcrClass) -> dict[int, ParsedTerm]:
+def read_grade_workbook(
+    workbook: Workbook, target: EcrClass, *, terms: list[int] | None = None, load_roster: LoadRoster | None = None,
+) -> dict[int, ParsedTerm]:
     validation = SpreadsheetValidation(INPUT_SHEET)
     if INPUT_SHEET not in workbook.sheetnames:
         validation.add(1, "worksheet", "Upload the full ECR workbook with its INPUT DATA sheet.")
-    terms = grade_terms(workbook)
+    if terms is None:
+        terms = grade_terms(workbook)
     if not terms:
         validation.add(1, "grades", "The workbook contains no grades in its term summaries.")
     validation.raise_if_invalid()
-    roster = _roster(workbook, target)
+    roster = load_roster() if load_roster else _roster(workbook, target)
     result = {}
     for term in terms:
         name = TERM_SHEETS[term]
@@ -290,7 +305,9 @@ def read_grade_workbook(workbook: Workbook, target: EcrClass) -> dict[int, Parse
     return result
 
 
-def read_term(workbook: Workbook, target: EcrClass, term: int) -> ParsedTerm | None:
+def read_term(
+    workbook: Workbook, target: EcrClass, term: int, *, load_roster: LoadRoster | None = None,
+) -> ParsedTerm | None:
     if INPUT_SHEET not in workbook.sheetnames and not any(name in workbook.sheetnames for name in TERM_SHEETS.values()):
         return None
     name = TERM_SHEETS[term]
@@ -299,7 +316,8 @@ def read_term(workbook: Workbook, target: EcrClass, term: int) -> ParsedTerm | N
         validation.add(1, "worksheet", f"Include both {INPUT_SHEET} and {name} in the workbook.")
         validation.raise_if_invalid()
 
-    result = _term_rows(workbook, name, _roster(workbook, target), validation)
+    roster = load_roster() if load_roster else _roster(workbook, target)
+    result = _term_rows(workbook, name, roster, validation)
     validation.raise_if_invalid()
     return result
 

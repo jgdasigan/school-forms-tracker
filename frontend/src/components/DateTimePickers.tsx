@@ -3,7 +3,8 @@ import { parseDate, parseTime, today, type Time } from '@internationalized/date'
 import { CalendarDays, Check, ChevronLeft, ChevronRight, Clock3 } from 'lucide-react'
 import {
   Button, Calendar, CalendarCell, CalendarGrid, DateInput, DatePicker as AriaDatePicker, DatePickerStateContext,
-  DateSegment, Dialog, FieldError, Group, Heading, Label, Menu, MenuItem, MenuTrigger, Popover, TimeField,
+  DateRangePicker as AriaDateRangePicker, DateSegment, Dialog, FieldError, Group, Heading, Label, Menu, MenuItem,
+  MenuTrigger, Popover, RangeCalendar, TimeField,
 } from 'react-aria-components'
 import type { PickerFieldProps } from './Pickers'
 import './pickers.css'
@@ -25,6 +26,17 @@ function DateShortcuts({ required }: { required?: boolean }) {
   )
 }
 
+function PickerCalendarContent() {
+  return <>
+    <header>
+      <Button className="picker-icon-button" slot="previous"><ChevronLeft size={17} aria-hidden="true" /></Button>
+      <Heading />
+      <Button className="picker-icon-button" slot="next"><ChevronRight size={17} aria-hidden="true" /></Button>
+    </header>
+    <CalendarGrid weekdayStyle="short">{date => <CalendarCell className="picker-day" date={date} />}</CalendarGrid>
+  </>
+}
+
 export function DatePicker({ label, 'aria-label': ariaLabel, name, disabled, required, value, defaultValue, onChange, className = '', triggerRef }: DatePickerProps) {
   return (
     <AriaDatePicker className={`picker-field ${className}`} name={name} aria-label={ariaLabel}
@@ -42,14 +54,7 @@ export function DatePicker({ label, 'aria-label': ariaLabel, name, disabled, req
       <Popover className="picker-popover picker-calendar-popover" placement="bottom start">
         <Dialog className="picker-panel" aria-label="Choose a date">
           <Calendar className="picker-calendar" firstDayOfWeek="sun">
-            <header>
-              <Button className="picker-icon-button" slot="previous"><ChevronLeft size={17} aria-hidden="true" /></Button>
-              <Heading />
-              <Button className="picker-icon-button" slot="next"><ChevronRight size={17} aria-hidden="true" /></Button>
-            </header>
-            <CalendarGrid weekdayStyle="short">
-              {date => <CalendarCell className="picker-day" date={date} />}
-            </CalendarGrid>
+            <PickerCalendarContent />
           </Calendar>
           <DateShortcuts required={required} />
         </Dialog>
@@ -57,6 +62,31 @@ export function DatePicker({ label, 'aria-label': ariaLabel, name, disabled, req
       <FieldError className="picker-error" />
     </AriaDatePicker>
   )
+}
+
+export type DateRange = { start: string; end: string }
+
+export function DateRangePicker({ label, value, onChange }: {
+  label: string; value: DateRange | null; onChange: (value: DateRange | null) => void
+}) {
+  return <AriaDateRangePicker className="picker-field" aria-label={label}
+    value={value ? { start: parseDate(value.start), end: parseDate(value.end) } : null}
+    onChange={range => onChange(range ? { start: range.start.toString(), end: range.end.toString() } : null)}>
+    <Group className="picker-control picker-segment-control">
+      <DateInput slot="start" className="picker-segments">{segment => <DateSegment className="picker-segment" segment={segment} />}</DateInput>
+      <span aria-hidden="true">–</span>
+      <DateInput slot="end" className="picker-segments">{segment => <DateSegment className="picker-segment" segment={segment} />}</DateInput>
+      <Button className="picker-icon-button"><CalendarDays size={17} aria-hidden="true" /></Button>
+    </Group>
+    <Popover className="picker-popover picker-calendar-popover" placement="bottom end">
+      <Dialog className="picker-panel" aria-label={label}>
+        <RangeCalendar className="picker-calendar picker-range-calendar" firstDayOfWeek="sun">
+          <PickerCalendarContent />
+        </RangeCalendar>
+      </Dialog>
+    </Popover>
+    <FieldError className="picker-error" />
+  </AriaDateRangePicker>
 }
 
 const timeChoices = Array.from({ length: 48 }, (_, index) => {

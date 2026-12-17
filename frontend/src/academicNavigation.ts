@@ -1,4 +1,4 @@
-type RecordDestination = 'records' | 'forms' | 'monitoring'
+type RecordDestination = 'records' | 'forms' | 'grades'
 
 export function academicRecordLink(view: RecordDestination, yearId?: number, sectionId?: number) {
   const query = new URLSearchParams()

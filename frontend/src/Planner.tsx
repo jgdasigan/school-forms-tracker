@@ -527,6 +527,7 @@ export function Planner({ view = 'calendar' }: { view?: 'calendar' | 'tasks' }) 
   const [revision, setRevision] = useState(0)
   const [editor, setEditor] = useState<EditorState | null>(null)
   const [scheduleOpen, setScheduleOpen] = useState(false)
+  const [agendaRequested, setAgendaRequested] = useState(false)
   const [pendingTask, setPendingTask] = useState<number | null>(null)
   const [taskError, setTaskError] = useState('')
   const [selection, setSelection] = useState<CalendarSelection>()
@@ -534,14 +535,12 @@ export function Planner({ view = 'calendar' }: { view?: 'calendar' | 'tasks' }) 
   const datePicker = useRef<HTMLButtonElement>(null)
   const agenda = useRef<HTMLDetailsElement>(null)
   const { calendar, selectedDay, displayedDay, week, direction, selectDay } = useCalendarWeek(today, revision, view === 'calendar')
-  const tasks = usePlannerData<Task[]>('/planner/tasks', revision)
-  const allTasks = tasks.data ?? []
-  const openTasks = allTasks.filter(task => !task.completed)
+  const taskPath = view === 'tasks' ? '/planner/tasks' : agendaRequested ? '/planner/tasks?open_only=true' : null
+  const tasks = usePlannerData<Task[]>(taskPath, revision)
   const occurrences = calendar.latest?.data ?? []
   const selectedOccurrenceKey = selection?.kind === 'occurrence' ? selection.key : undefined
   const active = occurrences.find(occurrence => occurrenceKey(occurrence) === selectedOccurrenceKey)
-  const selectedTask = selection?.kind === 'task' ? selection.item : undefined
-  const activeTask = allTasks.find(task => task.id === selectedTask?.id) ?? selectedTask
+  const activeTask = selection?.kind === 'task' ? selection.item : undefined
   const activeKey = activeTask?.due_date
     ? occurrenceKey({ kind: 'task', item: activeTask, day: activeTask.due_date })
     : selectedOccurrenceKey
@@ -597,9 +596,11 @@ export function Planner({ view = 'calendar' }: { view?: 'calendar' | 'tasks' }) 
     setPendingTask(task.id)
     setTaskError('')
     try {
-      await api<Task>(`/planner/tasks/${task.id}/${endpoint}`, {
+      const updated = await api<Task>(`/planner/tasks/${task.id}/${endpoint}`, {
         method: 'PATCH', body: JSON.stringify(change),
       })
+      setSelection(current => current?.kind === 'task' && current.item.id === updated.id
+        ? { kind: 'task', item: updated } : current)
       setRevision(current => current + 1)
     } catch (reason) {
       setTaskError(errorText(reason))
@@ -622,7 +623,7 @@ export function Planner({ view = 'calendar' }: { view?: 'calendar' | 'tasks' }) 
       {tasks.error && <LoadError error={tasks.error} retry={tasks.retry} />}
       {taskError && <p className="planner-error" role="alert">{taskError}</p>}
       {tasks.loading && !tasks.data && <div className="empty-state" role="status"><p>Loading tasks…</p></div>}
-      {tasks.data && <TaskList tasks={openTasks.slice(0, 4)} today={today} pending={tasks.loading ? -1 : pendingTask}
+      {tasks.data && <TaskList tasks={tasks.data} today={today} pending={tasks.loading ? -1 : pendingTask}
         activeTaskId={activeTask?.id} onOpen={openTask}
         onToggle={task => void changeTask(task, 'completion', { completed: !task.completed })} />}
     </section>
@@ -655,7 +656,9 @@ export function Planner({ view = 'calendar' }: { view?: 'calendar' | 'tasks' }) 
                   <button type="button" className="planner-icon" aria-label="Next week" onClick={() => changeDay(day => addDays(day, 7))}><ChevronRight size={18} /></button>
                 </div>
                 <button type="button" className="planner-button calendar-today" onClick={() => changeDay(today)}>Today</button>
-                <details ref={agenda} className="calendar-agenda" onKeyDown={event => {
+                <details ref={agenda} className="calendar-agenda" onToggle={event => {
+                  if (event.currentTarget.open) setAgendaRequested(true)
+                }} onKeyDown={event => {
                   if (event.key !== 'Escape' || !event.currentTarget.open) return
                   event.currentTarget.open = false
                   event.currentTarget.querySelector('summary')?.focus()
@@ -693,7 +696,7 @@ export function Planner({ view = 'calendar' }: { view?: 'calendar' | 'tasks' }) 
         {tasks.error && <LoadError error={tasks.error} retry={tasks.retry} />}
         {taskError && <p className="planner-error" role="alert">{taskError}</p>}
         {tasks.loading && !tasks.data && <div className="empty-state" role="status"><p>Loading tasks…</p></div>}
-        {tasks.data && <TaskBoard tasks={allTasks} today={today} weekEnd={addDays(today, 6)} formatDate={shortDate}
+        {tasks.data && <TaskBoard tasks={tasks.data} today={today} weekEnd={addDays(today, 6)} formatDate={shortDate}
           busy={tasks.loading || pendingTask !== null}
           onAdd={initialStatus => setEditor({ kind: 'task', day: today, initialStatus })}
           onEdit={item => setEditor({ kind: 'task', day: item.due_date ?? today, item })}

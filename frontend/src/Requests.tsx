@@ -1,13 +1,16 @@
 import { lazy, Suspense, useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { ArrowRight, ArrowUpRight, Check, ClipboardList, Copy, Download, Eye, FileText, Plus, Search, X } from 'lucide-react'
 import { api, apiBlob, ApiError, download } from './api'
+import type { DateRange } from './components/DateTimePickers'
 import { FilePreview, FilePreviewModal } from './components/FilePreviewModal'
 import { LearnerMatchIndicator } from './components/LearnerMatchIndicator'
 import { Modal } from './components/Modal'
 import { Dropdown } from './components/Pickers'
 import { sf10ReviewTarget } from './sf10Review'
+import { useRemote } from './useRemote'
 
 const Sf10ReviewDialog = lazy(() => import('./Records').then(module => ({ default: module.Sf10ReviewDialog })))
+const AuditDateRangePicker = lazy(() => import('./components/DateTimePickers').then(module => ({ default: module.DateRangePicker })))
 
 const reviewStages = ['Pending', 'Processing'] as const
 const releaseStages = [...reviewStages, 'Ready for Release', 'Released'] as const
@@ -64,62 +67,124 @@ function RequestRowMetadata({ item }: { item: RequestItem }) {
   </span>
 }
 
-export function ReleaseAudit() {
+export function ReleaseAudit({ revision = 0, requestDetailsOpen = false, onOpenTicket }: {
+  revision?: number; requestDetailsOpen?: boolean; onOpenTicket?: (id: number, trigger: HTMLButtonElement) => void
+} = {}) {
+  const headingId = useId()
   const [page, setPage] = useState(0)
   const [attempt, setAttempt] = useState(0)
-  const [result, setResult] = useState<{ page: number; attempt: number; rows?: ReleaseEntry[]; error?: string }>()
+  const [search, setSearch] = useState('')
+  const [range, setRange] = useState<DateRange | null>(null)
+  const [result, setResult] = useState<{ path: string; attempt: number; revision: number; rows?: ReleaseEntry[]; error?: string }>()
+  const [timeline, setTimeline] = useState<ReleaseEntry>()
   const [preview, setPreview] = useState<ReleaseEntry>()
+  const embedded = Boolean(onOpenTicket)
+  const compact = embedded && requestDetailsOpen
   const pageSize = 20
-  const current = result?.page === page && result.attempt === attempt ? result : undefined
+  const query = search.trim()
+  const params = new URLSearchParams({ offset: String(page * pageSize), limit: String(pageSize + 1) })
+  if (query) params.set('q', query)
+  if (range) {
+    params.set('start', range.start)
+    params.set('end', range.end)
+  }
+  const path = `/release-audit?${params}`
+  const current = result?.path === path && result.attempt === attempt && result.revision === revision ? result : undefined
   const rows = current?.rows
 
   useEffect(() => {
     const request = new AbortController()
-    void api<ReleaseEntry[]>(`/release-audit?offset=${page * pageSize}&limit=${pageSize + 1}`, { signal: request.signal })
-      .then(rows => { if (!request.signal.aborted) setResult({ page, attempt, rows }) })
-      .catch(error => {
-        if (!request.signal.aborted) setResult({ page, attempt, error: (error as Error).message })
-      })
-    return () => request.abort()
-  }, [page, attempt])
+    const timer = window.setTimeout(() => {
+      void api<ReleaseEntry[]>(path, { signal: request.signal })
+        .then(rows => { if (!request.signal.aborted) setResult({ path, attempt, revision, rows }) })
+        .catch(error => {
+          if (!request.signal.aborted) setResult({ path, attempt, revision, error: (error as Error).message })
+        })
+    }, query ? 250 : 0)
+    return () => { window.clearTimeout(timer); request.abort() }
+  }, [path, query, attempt, revision])
 
   return (
-    <section className="panel request-queue" aria-labelledby="release-audit-title">
+    <section className={`panel request-queue${embedded ? ' released-requests' : ''}`} aria-labelledby={headingId}>
       <header className="panel-heading release-audit-heading">
         <div>
-          <h2 id="release-audit-title">Reports &amp; Audit</h2>
-          <p>Review completed SF10 releases, check who released and received each record, and open the released PDF when available.</p>
+          <h2 id={headingId}>{embedded ? 'Released requests' : 'Reports & Audit'}</h2>
+          {!embedded && <p>Review completed SF10 releases, check who released and received each record, and open the released PDF when available.</p>}
         </div>
       </header>
+      {!embedded && <div className="release-audit-controls">
+        <label className="search-field"><Search size={16} aria-hidden="true" />
+          <input type="search" value={search} maxLength={160} placeholder="Reference, staff, or recipient"
+            aria-label="Search release records" onChange={event => { setSearch(event.target.value); setPage(0) }} />
+        </label>
+        <Suspense fallback={<span className="muted" role="status">Loading date filter…</span>}>
+          <AuditDateRangePicker label="Release date range" value={range} onChange={value => { setRange(value); setPage(0) }} />
+        </Suspense>
+        {range && <button type="button" className="button text" onClick={() => { setRange(null); setPage(0) }}>Clear dates</button>}
+      </div>}
       {!current ? <div className="empty-state" role="status"><p>Loading release log…</p></div>
         : current.error ? <div className="notice error" role="alert">{current.error}
           <button type="button" className="button text" onClick={() => setAttempt(value => value + 1)}>Retry</button>
         </div>
         : rows?.length ? <div className="release-audit-scroll">
-          <table className="release-audit-table">
-            <thead><tr><th scope="col">Release date</th><th scope="col">Releasing staff member</th><th scope="col">Recipient</th>
-              <th scope="col">Recipient contact</th><th scope="col">Released file</th></tr></thead>
+          <table className="release-audit-table" data-compact={compact || undefined}>
+            <thead><tr>{embedded && <th scope="col">Queue #</th>}<th scope="col" hidden={compact}>Reference</th><th scope="col">Release date</th>
+              <th scope="col">Releasing staff member</th><th scope="col">Recipient</th>
+              {embedded ? <th scope="col" hidden={compact}>Status</th> : <th scope="col">Recipient contact</th>}
+              <th scope="col" hidden={compact}>Released file</th></tr></thead>
             <tbody>{rows.slice(0, pageSize).map(entry => <tr key={entry.id}>
+              {embedded && <td className="queue-number">{entry.id}</td>}
+              <td hidden={compact}>{onOpenTicket ? <button type="button" className="ticket-link" aria-label={`Open request ${entry.ticket}`}
+                onClick={event => onOpenTicket(entry.id, event.currentTarget)}><span>{entry.ticket}</span></button>
+                : <button type="button" className="ticket-link" aria-haspopup="dialog"
+                  aria-label={`View request timeline for ${entry.ticket}`} onClick={() => setTimeline(entry)}>
+                  <span>{entry.ticket}</span>
+                </button>}</td>
               <td><time dateTime={entry.released_at}>{localDate(entry.released_at)}</time></td>
-              <td>{entry.releasing_staff ?? '—'}</td><td>{entry.recipient ?? '—'}</td><td>{entry.recipient_contact ?? '—'}</td>
-              <td>{entry.pdf_available ? <button type="button" className="ticket-link" aria-haspopup="dialog"
+              <td>{entry.releasing_staff ?? '—'}</td><td>{entry.recipient ?? '—'}</td>
+              {embedded ? <td hidden={compact}><StatusPill status="Released" /></td> : <td className="release-contact">{entry.recipient_contact ?? '—'}</td>}
+              <td hidden={compact}>{entry.pdf_available ? <button type="button" className="ticket-link" aria-haspopup="dialog"
                 aria-label={`View PDF for ${entry.ticket}`} onClick={() => setPreview(entry)}>
                 <span>View PDF</span> <ArrowUpRight size={14} aria-hidden="true" />
               </button> : '—'}</td>
             </tr>)}</tbody>
           </table>
         </div> : <div className="empty-state" role="status">
-          <ClipboardList size={26} aria-hidden="true" /><h3>No SF10 releases yet</h3>
-          <p>Release details appear here automatically when a request is marked Released.</p>
+          <ClipboardList size={26} aria-hidden="true" /><h3>{query || range ? 'No matching releases' : 'No SF10 releases yet'}</h3>
+          <p>{query || range ? 'Try another search or date range.' : 'Release details appear here automatically when a request is marked Released.'}</p>
         </div>}
       {(page > 0 || (rows?.length ?? 0) > pageSize) && <div className="pagination">
         <button type="button" className="button secondary" disabled={!page || !current} onClick={() => setPage(value => value - 1)}>Previous</button>
         <span>Page {page + 1}</span>
         <button type="button" className="button secondary" disabled={(rows?.length ?? 0) <= pageSize} onClick={() => setPage(value => value + 1)}>Next</button>
       </div>}
+      {timeline && <ReleaseAuditTimeline key={timeline.id} entry={timeline} onClose={() => setTimeline(undefined)}
+        onDeliveryPublished={() => setResult(current => current?.rows ? {
+          ...current, rows: current.rows.map(row => row.id === timeline.id ? { ...row, pdf_available: true } : row),
+        } : current)} />}
       {preview && <ReleaseAuditPreview entry={preview} onClose={() => setPreview(undefined)} />}
     </section>
   )
+}
+
+function TicketTimelineHeading({ ticket }: { ticket: string }) {
+  return <h2 className="ticket-dialog-title">Request Timeline <span className="status-pill ticket-reference">{ticket}</span></h2>
+}
+
+function ReleaseAuditTimeline({ entry, onClose, onDeliveryPublished }: {
+  entry: ReleaseEntry; onClose: () => void; onDeliveryPublished: () => void
+}) {
+  const [updated, setUpdated] = useState<RequestItem>()
+  const { data, error, refresh } = useRemote<RequestItem>(`/requests/${entry.id}`)
+  const item = updated ?? data
+  if (item) return <Ticket item={item} layout="audit" onClose={onClose} onUpdate={setUpdated} onDeliveryPublished={onDeliveryPublished} />
+
+  return <Modal title={`Request Timeline for ${entry.ticket}`} wide className="ticket-dialog" onClose={onClose}
+    headerContent={<TicketTimelineHeading ticket={entry.ticket} />}>
+    {error ? <p className="notice error" role="alert">
+      {error}{' '}<button className="button text" type="button" onClick={refresh}>Retry</button>
+    </p> : <p className="muted" role="status">Loading request details…</p>}
+  </Modal>
 }
 
 function ReleaseAuditPreview({ entry, onClose }: { entry: ReleaseEntry; onClose: () => void }) {
@@ -698,10 +763,11 @@ function DownloadCodeField({ code }: { code: string }) {
   </div>
 }
 
-function ReleaseRequestDialog({ item, description, onClose, onReleased }: {
+function ReleaseRequestDialog({ item, description, onClose, onReleased, onDeliveryPublished }: {
   item: RequestItem; description?: string
   onClose: () => void
   onReleased: (item: RequestItem) => void
+  onDeliveryPublished?: () => void
 }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -764,6 +830,7 @@ function ReleaseRequestDialog({ item, description, onClose, onReleased }: {
     void save(async () => {
       const delivery = await api<ReleaseDelivery>(`/requests/${item.id}/delivery`, { method: 'POST' })
       setDeliveryResult({ delivery })
+      onDeliveryPublished?.()
     })
   }
 
@@ -811,11 +878,12 @@ function ReleaseRequestDialog({ item, description, onClose, onReleased }: {
   </Modal>
 }
 
-function Ticket({ item, onClose, onUpdate, sidebar = false, updateStatusHref }: {
+function Ticket({ item, onClose, onUpdate, onDeliveryPublished, layout = 'summary', updateStatusHref }: {
   item: RequestItem
   onClose: () => void
   onUpdate: (item: RequestItem) => void
-  sidebar?: boolean
+  onDeliveryPublished?: () => void
+  layout?: 'summary' | 'sidebar' | 'audit'
   updateStatusHref?: string
 }) {
   const [error, setError] = useState('')
@@ -835,8 +903,8 @@ function Ticket({ item, onClose, onUpdate, sidebar = false, updateStatusHref }: 
   const released = item.status === 'Released'
 
   useEffect(() => {
-    if (sidebar) closeTrigger.current?.focus({ preventScroll: true })
-  }, [sidebar])
+    if (layout === 'sidebar') closeTrigger.current?.focus({ preventScroll: true })
+  }, [layout])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -960,12 +1028,12 @@ function Ticket({ item, onClose, onUpdate, sidebar = false, updateStatusHref }: 
     {releaseDialog && <ReleaseRequestDialog item={item} description={releaseDialog.description} onClose={() => {
       setReleaseDialog(undefined)
       statusActionTrigger.current?.focus({ preventScroll: true })
-    }} onReleased={onUpdate} />}
+    }} onReleased={onUpdate} onDeliveryPublished={onDeliveryPublished} />}
   </>
 
   const title = `SF10 request ${item.ticket}`
-  const heading = <h2 className="ticket-dialog-title">Request Timeline <span className="status-pill ticket-reference">{item.ticket}</span></h2>
-  if (!sidebar) return <Modal title={title} className="ticket-dialog" wide onClose={onClose}
+  const heading = <TicketTimelineHeading ticket={item.ticket} />
+  if (layout === 'summary') return <Modal title={title} className="ticket-dialog" wide onClose={onClose}
     headerContent={heading} footer={previewButton}>
     <section className="ticket-student">
       <div className="ticket-student-heading">{student}{statusAction}</div>
@@ -974,6 +1042,31 @@ function Ticket({ item, onClose, onUpdate, sidebar = false, updateStatusHref }: 
     </section>
     {historyNotice}
     {feedback}
+  </Modal>
+
+  const timelineContent = <>
+    <section aria-label="Request details">
+      {student}
+      {details}
+      {statusAction && <div className="ticket-sidebar-action">
+        {allowedStatuses.includes('Rejected') && <button type="button" className="ticket-link ticket-reject-link"
+          aria-haspopup="dialog" disabled={busy} onClick={() => setHistoryAction({ mode: 'move', initialStatus: 'Rejected' })}>
+          <span>Reject request</span>
+        </button>}
+        {statusAction}
+      </div>}
+    </section>
+    <section className="ticket-history-section" aria-label="Request timeline">
+      {historyNotice}
+      {history?.length ? <RequestHistoryTimeline history={history} status={item.status} source={item.source} onAction={setHistoryAction} />
+        : !historyError && <p className="muted" role="status">{history ? 'No status updates recorded.' : 'Loading request history…'}</p>}
+    </section>
+    {feedback}
+  </>
+
+  if (layout === 'audit') return <Modal title={`Request Timeline for ${item.ticket}`} className="ticket-dialog" wide onClose={onClose}
+    headerContent={heading} footer={previewButton}>
+    {timelineContent}
   </Modal>
 
   return (
@@ -988,25 +1081,7 @@ function Ticket({ item, onClose, onUpdate, sidebar = false, updateStatusHref }: 
           <X size={19} aria-hidden="true" />
         </button>
       </header>
-      <div className="modal-body">
-        <section aria-label="Request details">
-          {student}
-          {details}
-          {statusAction && <div className="ticket-sidebar-action">
-            {allowedStatuses.includes('Rejected') && <button type="button" className="ticket-link ticket-reject-link"
-              aria-haspopup="dialog" disabled={busy} onClick={() => setHistoryAction({ mode: 'move', initialStatus: 'Rejected' })}>
-              <span>Reject request</span>
-            </button>}
-            {statusAction}
-          </div>}
-        </section>
-        <section className="ticket-history-section" aria-label="Request timeline">
-          {historyNotice}
-          {history?.length ? <RequestHistoryTimeline history={history} status={item.status} source={item.source} onAction={setHistoryAction} />
-            : !historyError && <p className="muted" role="status">{history ? 'No status updates recorded.' : 'Loading request history…'}</p>}
-        </section>
-        {feedback}
-      </div>
+      <div className="modal-body">{timelineContent}</div>
       <footer className="modal-footer">{previewButton}</footer>
     </aside>
   )
@@ -1015,7 +1090,8 @@ function Ticket({ item, onClose, onUpdate, sidebar = false, updateStatusHref }: 
 export function Requests({ dashboard = false, initialQuery = '' }: { dashboard?: boolean; initialQuery?: string }) {
   const navigation = new URLSearchParams(initialQuery)
   const initialPage = Number(navigation.get('page'))
-  const linkedRequest = useRef(navigation.get('request'))
+  const initialRequest = Number(navigation.get('request'))
+  const [lookupId, setLookupId] = useState(!dashboard && Number.isSafeInteger(initialRequest) && initialRequest > 0 ? initialRequest : null)
   const [result, setResult] = useState<{ path: string; rows: RequestItem[] }>()
   const [filter, setFilter] = useState<Status | ''>('')
   const [search, setSearch] = useState('')
@@ -1025,7 +1101,10 @@ export function Requests({ dashboard = false, initialQuery = '' }: { dashboard?:
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [revision, setRevision] = useState(0)
+  const [releasedRevision, setReleasedRevision] = useState(0)
   const selectedRow = useRef<HTMLButtonElement>(null)
+  const releasedTrigger = useRef<HTMLButtonElement>(null)
+  const sidebarReturnFocus = useRef<HTMLElement | null>(null)
   const searchInput = useRef<HTMLInputElement>(null)
   const selectedId = selected?.id
   const pauseQueue = dashboard && selected !== null
@@ -1033,9 +1112,18 @@ export function Requests({ dashboard = false, initialQuery = '' }: { dashboard?:
   const pageSize = 20
   const query = search.trim()
   const params = new URLSearchParams({ offset: String(page * pageSize), limit: String(pageSize + 1), q: query, order: 'oldest' })
+  if (!dashboard) params.set('include_released', 'false')
   if (filter) params.set('status', filter)
   const path = `/requests?${params}`
   const rows = result?.path === path ? result.rows : []
+  const lookup = useRemote<RequestItem>(lookupId === null ? undefined : `/requests/${lookupId}`)
+
+  useEffect(() => {
+    if (lookup.data) {
+      setSelected(lookup.data)
+      setLookupId(null)
+    }
+  }, [lookup.data])
 
   useEffect(() => {
     if (pauseQueue) return
@@ -1047,10 +1135,6 @@ export function Requests({ dashboard = false, initialQuery = '' }: { dashboard?:
         const items = await api<RequestItem[]>(path, { signal: controller.signal })
         if (controller.signal.aborted) return
         setResult({ path, rows: items })
-        if (linkedRequest.current) {
-          setSelected(items.slice(0, pageSize).find(item => String(item.id) === linkedRequest.current) ?? null)
-          linkedRequest.current = null
-        }
       } catch (issue) {
         if (!controller.signal.aborted) setError((issue as Error).message)
       } finally {
@@ -1066,25 +1150,46 @@ export function Requests({ dashboard = false, initialQuery = '' }: { dashboard?:
   useEffect(() => {
     if (!dashboard && selectedId !== undefined) selectedRow.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   }, [dashboard, selectedId])
+  useEffect(() => {
+    if (sidebarOpen || !sidebarReturnFocus.current) return
+    const target = sidebarReturnFocus.current
+    sidebarReturnFocus.current = null
+    const focusTarget = target.isConnected ? target : searchInput.current
+    focusTarget?.focus({ preventScroll: true })
+  }, [sidebarOpen])
 
   function updateSelected(item: RequestItem) {
     setSelected(current => current?.id === item.id ? item : current)
-    setResult(current => current && { ...current, rows: current.rows.map(row => row.id === item.id ? item : row) })
+    if (!dashboard && item.status === 'Released') {
+      setResult(current => current && { ...current, rows: current.rows.filter(row => row.id !== item.id) })
+      setReleasedRevision(value => value + 1)
+    } else {
+      setResult(current => current && { ...current, rows: current.rows.map(row => row.id === item.id ? item : row) })
+    }
     setRevision(value => value + 1)
   }
 
   function clearSelection() {
-    linkedRequest.current = null
+    releasedTrigger.current = null
+    setLookupId(null)
     setSelected(null)
   }
 
   function closeSidebar() {
-    const focusTarget = selectedRow.current ?? searchInput.current
+    sidebarReturnFocus.current = selectedRow.current ?? releasedTrigger.current ?? searchInput.current
     clearSelection()
-    focusTarget?.focus({ preventScroll: true })
   }
 
   const filtered = Boolean(query || filter)
+  const queueFeedback = (loading && !rows.length) ? <div className="empty-state" role="status"><p>Loading requests…</p></div> : error ? (
+    <div className="notice error" role="alert">{error} <button className="button text" onClick={() => setRevision(value => value + 1)}>Retry</button></div>
+  ) : !rows.length ? (
+    <div className="empty-state" role="status">
+      <ClipboardList size={26} aria-hidden="true" />
+      <h3>{filtered || page > 0 ? 'No matching requests' : 'No requests yet'}</h3>
+      <p>{filtered ? 'Try another search or status.' : page > 0 ? 'Return to the previous page to see more requests.' : 'New requests will appear here as soon as they are submitted.'}</p>
+    </div>
+  ) : null
   const queue = (
     <section className={dashboard ? 'panel dashboard-activity' : 'panel request-queue'} aria-label={dashboard ? 'Recent document requests' : 'Release queue'}>
       {dashboard ? <div className="panel-heading dashboard-requests-heading">
@@ -1102,23 +1207,24 @@ export function Requests({ dashboard = false, initialQuery = '' }: { dashboard?:
             maxLength={160} placeholder="Name, LRN, or reference number" aria-label="Find a release request" />
         </label>
         <Dropdown aria-label="Filter by status" value={filter} onChange={value => { clearSelection(); setPage(0); setFilter(value as Status | '') }}
-          options={[{ value: '', label: 'All statuses' }, ...requestStatuses.map(status => ({ value: status, label: status }))]} />
+          options={[{ value: '', label: 'All queue statuses' }, ...requestStatuses.filter(status => status !== 'Released').map(status => ({ value: status, label: status }))]} />
       </div>}
-      {(loading && !rows.length) ? <div className="empty-state" role="status"><p>Loading requests…</p></div> : error ? (
-        <div className="notice error" role="alert">{error} <button className="button text" onClick={() => setRevision((value) => value + 1)}>Retry</button></div>
-      ) : rows.length === 0 ? (
-        <div className="empty-state" role="status">
-          <ClipboardList size={26} aria-hidden="true" />
-          <h3>{filtered || page > 0 ? 'No matching requests' : 'No requests yet'}</h3>
-          <p>{filtered ? 'Try another search or status.' : page > 0 ? 'Return to the previous page to see more requests.' : 'New requests will appear here as soon as they are submitted.'}</p>
-        </div>
-      ) : (
-        <div className="queue-list">{rows.slice(0, pageSize).map((item) => (
+      {dashboard && queueFeedback ? queueFeedback : <div className="queue-list">
+        {!dashboard && <div className="queue-column-headings" aria-hidden="true">
+          <span>Queue #</span>
+          <span className="queue-learner-heading">Learner</span>
+          <span className="queue-metadata-heading">Request type</span>
+          <span className="queue-metadata-heading">Submitted</span>
+          <span className="queue-metadata-heading">Last updated</span>
+          <span className="queue-status-heading">Status</span>
+        </div>}
+        {queueFeedback ?? rows.slice(0, pageSize).map(item => (
           <button type="button" className={`queue-row${dashboard ? ' dashboard-request-row' : ''}`} key={item.id}
             ref={!dashboard && selectedId === item.id ? selectedRow : undefined}
             data-selected={selectedId === item.id || undefined}
             aria-haspopup={dashboard ? 'dialog' : undefined} aria-expanded={dashboard ? undefined : selectedId === item.id}
-            onClick={() => setSelected(item)}>
+            onClick={() => { releasedTrigger.current = null; setLookupId(null); setSelected(item) }}>
+            {!dashboard && <span className="queue-number"><span className="sr-only">Queue number </span>#{item.id}</span>}
             <span className="tile-icon lavender"><FileText size={17} aria-hidden="true" /></span>
             {dashboard ? <>
               <strong className="queue-title">{item.full_name}</strong>
@@ -1134,8 +1240,8 @@ export function Requests({ dashboard = false, initialQuery = '' }: { dashboard?:
             </>}
             <StatusPill status={item.status} />
           </button>
-        ))}</div>
-      )}
+        ))}
+      </div>}
       {(page > 0 || rows.length > pageSize) && <div className="pagination">
         <button className="button secondary" disabled={page === 0 || loading} onClick={() => { clearSelection(); setPage(value => value - 1) }}>Previous</button>
         <span>Page {page + 1}</span>
@@ -1144,7 +1250,8 @@ export function Requests({ dashboard = false, initialQuery = '' }: { dashboard?:
       {adding && <RequestIntakeDialog onClose={() => setAdding(false)}
         onCreated={item => {
           setAdding(false)
-          linkedRequest.current = null
+          releasedTrigger.current = null
+          setLookupId(null)
           setSelected(item)
           setRevision(value => value + 1)
         }} />}
@@ -1155,7 +1262,18 @@ export function Requests({ dashboard = false, initialQuery = '' }: { dashboard?:
 
   if (dashboard) return queue
   return <div className="release-workspace" data-ticket-open={sidebarOpen}>
-    {queue}
-    {selected && <Ticket key={selected.id} item={selected} sidebar onClose={closeSidebar} onUpdate={updateSelected} />}
+    <div className="release-workspace-main">
+      {queue}
+      <ReleaseAudit revision={releasedRevision} requestDetailsOpen={selected?.status === 'Released'} onOpenTicket={(id, trigger) => {
+        releasedTrigger.current = trigger
+        setLookupId(id)
+      }} />
+      {lookupId !== null && (lookup.error ? <div className="notice error release-lookup-notice" role="alert">
+        {lookup.error} <button type="button" className="button text" onClick={lookup.refresh}>Retry</button>
+        <button type="button" className="button text" onClick={() => setLookupId(null)}>Dismiss</button>
+      </div> : <span className="sr-only" role="status">Opening request details…</span>)}
+    </div>
+    {selected && <Ticket key={selected.id} item={selected} layout="sidebar" onClose={closeSidebar} onUpdate={updateSelected}
+      onDeliveryPublished={() => setReleasedRevision(value => value + 1)} />}
   </div>
 }

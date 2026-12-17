@@ -23,7 +23,7 @@ from .aws_transfers import spreadsheet_upload
 from .aws_workspace import Registrar, Staff
 from .ecr import (
     INPUT_SHEET, EcrClass, ParsedTerm, grade_terms, has_attendance, read_attendance,
-    read_grade_workbook, read_masterlist, read_masterlist_for_year, read_sf9_signatories, read_term,
+    read_grade_workbook, read_masterlist, read_masterlist_for_year, read_sf9_signatories, read_term, workbook_roster,
 )
 from .spreadsheets import SheetRow, SpreadsheetValidation, read_template_rows, read_workbook
 
@@ -298,8 +298,9 @@ def edit_term(id: int, term: Term, data: TermInput, user: Staff, store: Store):
         months = {entry.month: entry for entry in data.monthly_attendance or []}
         if len(months) != len(data.monthly_attendance or []):
             raise HTTPException(422, "Each attendance month can appear only once.")
-        stored = {row["month"]: row for _, row in store.enrollment_entries(id, MONTH_PREFIX)}
+        stored = {}
         for key, row in store.enrollment_entries(id, MONTH_PREFIX):
+            stored[row["month"]] = row
             if row["term"] == term and row["month"] not in months:
                 mutation.put(key, None)
         for month, attendance in months.items():
@@ -315,21 +316,22 @@ def import_term(id: int, term: QueryTerm, file: ExcelUpload, user: Staff, store:
     target = _target(store, section)
 
     def parse(workbook):
-        attendance = read_attendance(workbook, target) if include_attendance else []
-        if attendance and term not in grade_terms(workbook):
-            return {}, attendance, read_sf9_signatories(workbook)
-        ecr_term = read_term(workbook, target, term)
+        load_roster = workbook_roster(workbook, target)
+        attendance = read_attendance(workbook, target, load_roster=load_roster) if include_attendance else []
+        if attendance and not grade_terms(workbook, only=term):
+            return {}, attendance, read_sf9_signatories(workbook), True
+        ecr_term = read_term(workbook, target, term, load_roster=load_roster)
         if ecr_term is not None:
-            return {term: ecr_term}, attendance, read_sf9_signatories(workbook)
+            return {term: ecr_term}, attendance, read_sf9_signatories(workbook), True
         if not include_attendance:
             raise HTTPException(422, "Retry without attendance is only available for ECR workbooks with term grades.")
         rows = read_template_rows(
             workbook, ("lrn", "subject", "grade"), ("full_name", "school_days", "days_present", "attendance_month"),
         )
-        return {term: ParsedTerm(rows, [])}, [], {}
+        return {term: ParsedTerm(rows, [])}, [], {}, False
 
-    terms, attendance, signatories = read_workbook(file, parse)
-    results, workbook_count = save_term_imports(store, mutation, id, terms, signatories, attendance)
+    terms, attendance, signatories, is_ecr = read_workbook(file, parse)
+    results, workbook_count = save_term_imports(store, mutation, id, terms, signatories, attendance, pack_workbook=is_ecr)
     result = results.get(term, {"students": 0, "grades": 0, "attendance": 0})
     return result | ({"workbook_attendance": workbook_count} if workbook_count else {})
 
@@ -342,8 +344,13 @@ def import_grade_workbook(
     target = _target(store, store.section_for(user, id))
 
     def parse(workbook):
-        attendance = read_attendance(workbook, target) if include_attendance else []
-        terms = read_grade_workbook(workbook, target) if include_grades and (not attendance or grade_terms(workbook)) else {}
+        load_roster = workbook_roster(workbook, target)
+        attendance = read_attendance(workbook, target, load_roster=load_roster) if include_attendance else []
+        terms = {}
+        if include_grades:
+            populated_terms = grade_terms(workbook) if attendance else None
+            if not attendance or populated_terms:
+                terms = read_grade_workbook(workbook, target, terms=populated_terms, load_roster=load_roster)
         if not terms and not attendance:
             raise HTTPException(422, "The selected workbook sheets contain no grades or attendance to import.")
         return terms, attendance, read_sf9_signatories(workbook)

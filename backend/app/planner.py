@@ -202,13 +202,17 @@ def get_calendar(start: date, end: date, db: DbSession, user: PlannerUser):
 def get_overview(db: DbSession, user: PlannerUser):
     now = datetime.now(MANILA)
     occurrences = calendar_occurrences(db, user.id, now.date(), now.date() + timedelta(days=60), include_tasks=False)
+    return PlannerOverview(upcoming=upcoming_occurrences(occurrences, now), tasks=open_tasks(db, user.id))
+
+
+def open_tasks(db: Session, owner_id: int) -> list[TaskOut]:
     tasks = db.scalars(
         select(PlannerTask)
-        .where(PlannerTask.owner_id == user.id, PlannerTask.completed.is_(False))
+        .where(PlannerTask.owner_id == owner_id, PlannerTask.completed.is_(False))
         .order_by(PlannerTask.due_date.is_(None), PlannerTask.due_date, PlannerTask.id.desc())
         .limit(4)
     )
-    return PlannerOverview(upcoming=upcoming_occurrences(occurrences, now), tasks=[TaskOut.model_validate(task) for task in tasks])
+    return [TaskOut.model_validate(task) for task in tasks]
 
 
 @router.get("/schedules", response_model=list[ScheduleOut])
@@ -253,7 +257,9 @@ def delete_event(record_id: int, db: DbSession, user: PlannerUser):
 
 
 @router.get("/tasks", response_model=list[TaskOut])
-def list_tasks(db: DbSession, user: PlannerUser):
+def list_tasks(db: DbSession, user: PlannerUser, open_only: bool = False):
+    if open_only:
+        return open_tasks(db, user.id)
     return list(
         db.scalars(
             select(PlannerTask)

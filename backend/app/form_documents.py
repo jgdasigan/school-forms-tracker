@@ -495,10 +495,8 @@ def sf9_record_view(detail: dict, signatories: dict[str, str | None]) -> dict:
 def overlay_page(
     layout: PrintPage, fields: list[tuple[int, OverlayField]], record: Mapping, form_type: FormType | None,
 ):
-    if not fields:
-        return None
     stream = BytesIO()
-    canvas = Canvas(stream, pagesize=(layout.width, layout.height), pageCompression=1)
+    canvas = None
     for index, field in fields:
         font = overlay_font(form_type, field.path)
         text = field_text(record, field, index, font)
@@ -511,6 +509,9 @@ def overlay_page(
             size *= available / width
             if size < MIN_FONT_SIZE:
                 raise FieldRenderError(f"The value for mapping field {index} does not fit. Widen its mapping box.")
+        if canvas is None:
+            # A mapped page can still be blank, such as a learner's unused SF10 history page.
+            canvas = Canvas(stream, pagesize=(layout.width, layout.height), pageCompression=1)
         canvas.setFont(font.fontName, size)
         draw_text = {
             "left": canvas.drawString,
@@ -518,6 +519,8 @@ def overlay_page(
             "right": canvas.drawRightString,
         }[field.align]
         draw_text(field.x, field.y, text)
+    if canvas is None:
+        return None
     canvas.showPage()
     canvas.save()
     return PdfReader(stream, strict=True).pages[0]

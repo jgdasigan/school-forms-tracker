@@ -134,7 +134,7 @@ def put_month(mutation, enrollment_id: int, term: int, data: MonthlyAttendanceIn
 class TermImport:
     grades: dict[tuple[int, str], tuple[str, Decimal | None]] = field(default_factory=dict)
     attendance: dict[int, AttendanceInput] = field(default_factory=dict)
-    monthly: dict[tuple[int, int], MonthlyAttendanceInput] = field(default_factory=dict)
+    monthly: dict[tuple[int, int], tuple[int, MonthlyAttendanceInput]] = field(default_factory=dict)
     touched: set[int] = field(default_factory=set)
 
 
@@ -143,20 +143,19 @@ def _import_learner(row, enrolled, validation):
     if learner is None:
         validation.add(row.number, "lrn", "Use the LRN of a learner enrolled in this section.")
         return None
-    record, full_name = learner
     supplied_name = row.values.get("full_name")
     if supplied_name is not None and (
-        not isinstance(supplied_name, str) or " ".join(supplied_name.split()).casefold() != full_name.casefold()
+        not isinstance(supplied_name, str) or " ".join(supplied_name.split()).casefold() != learner["full_name"].casefold()
     ):
         validation.add(row.number, "full_name", "The name does not match the learner identified by the LRN.")
         return None
-    if record["locked"]:
+    if learner["locked"]:
         validation.add(row.number, "lrn", "The learner's record is locked.")
         return None
-    return record
+    return learner
 
 
-def _validate_term(term, rows, enrolled, months):
+def _validate_term(term, rows, enrolled):
     validation = SpreadsheetValidation(rows[0].sheet)
     edits = TermImport()
     for row in rows:
@@ -183,13 +182,10 @@ def _validate_term(term, rows, enrolled, months):
             }, validation)
             if month_data is not None:
                 key = (enrollment_id, month_data.month)
-                previous = months.get(monthly_attendance_key(*key))
                 if key in edits.monthly:
                     validation.add(row.number, "attendance_month", "Use one row per learner and month.")
-                elif previous is not None and previous["term"] != term:
-                    validation.add(row.number, "attendance_month", f"This month is already reported in Term {previous['term']}.")
                 else:
-                    edits.monthly[key] = month_data
+                    edits.monthly[key] = row.number, month_data
             continue
         if "grade" in values:
             grade = sheet_model(
@@ -221,14 +217,18 @@ def save_term_imports(
     store: AcademicStore, mutation: AcademicMutation, section_id: int, terms: dict[int, ParsedTerm],
     signatories: dict[str, str], workbook_rows: list[SheetRow], *, pack_workbook: bool = False,
 ) -> tuple[dict, int]:
-    enrolled = {student["lrn"]: (record, student["full_name"]) for record, student in store.class_records(section_id)}
-    monthly_lrns = {
-        xlsx_lrn(row.values.get("lrn")) for parsed in terms.values()
-        for row in parsed.rows if "attendance_month" in row.values
-    }
-    months = store.many(monthly_attendance_key(enrolled[lrn][0]["id"], month)
-                        for lrn in monthly_lrns if lrn in enrolled for month in range(1, 13))
-    changes = {term: _validate_term(term, parsed.rows, enrolled, months) for term, parsed in terms.items()}
+    # Roster summaries already contain the import identity, name, starting term, and lock status.
+    enrolled = {row["lrn"]: row for row in store.roster(section_id)}
+    changes = {term: _validate_term(term, parsed.rows, enrolled) for term, parsed in terms.items()}
+    months = store.many(monthly_attendance_key(*key) for edits in changes.values() for key in edits.monthly)
+    month_terms = {key: value["term"] for key, value in months.items()}
+    for term, edits in changes.items():
+        validation = SpreadsheetValidation(terms[term].rows[0].sheet)
+        for key, (number, _) in edits.monthly.items():
+            previous = month_terms.setdefault(monthly_attendance_key(*key), term)
+            if previous != term:
+                validation.add(number, "attendance_month", f"This month is already reported in Term {previous}.")
+        validation.raise_if_invalid()
     workbook_changes = {}
     if workbook_rows:
         validation = SpreadsheetValidation(workbook_rows[0].sheet)
@@ -250,10 +250,9 @@ def save_term_imports(
             put_grade(mutation, enrollment_id, term, key, label, grade)
         for enrollment_id, attendance in edits.attendance.items():
             put_term_attendance(mutation, enrollment_id, term, attendance)
-        for (enrollment_id, month), attendance in edits.monthly.items():
+        for (enrollment_id, month), (_, attendance) in edits.monthly.items():
             key = monthly_attendance_key(enrollment_id, month)
             put_month(mutation, enrollment_id, term, attendance, months.get(key))
-            months[key] = {"term": term}
         result = {"students": len(edits.touched), "grades": len(edits.grades), "attendance": len(edits.attendance)}
         if edits.monthly:
             result["monthly_attendance"] = len(edits.monthly)

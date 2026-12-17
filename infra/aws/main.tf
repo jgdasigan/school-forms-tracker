@@ -169,6 +169,8 @@ resource "aws_iam_role_policy" "runtime" {
         Effect = "Allow"
         Action = [
           "cognito-idp:ListUsersInGroup",
+          "cognito-idp:AdminGetUser",
+          "cognito-idp:AdminListGroupsForUser",
           "cognito-idp:AdminCreateUser",
           "cognito-idp:AdminAddUserToGroup",
           "cognito-idp:AdminDeleteUser",

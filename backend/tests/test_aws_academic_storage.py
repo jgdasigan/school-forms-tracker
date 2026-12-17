@@ -11,9 +11,12 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from openpyxl import Workbook
 
-from app import aws_academic, aws_transfers, aws_workspace
+from app import aws_academic, aws_transfers, aws_workspace, ecr
 from app import aws_academic_storage as storage
+from app.aws_academic_imports import save_term_imports
 from app.aws_files import S3Files
+from app.ecr import ParsedTerm
+from app.spreadsheets import SheetRow
 from lambda_handler import workspace
 
 
@@ -111,6 +114,39 @@ def test_stale_writes_still_conflict(store):
         stale.commit()
     assert rejection.value.status_code == 409
     assert store.get(key) == {"grade": 90}
+
+
+def test_import_checks_only_submitted_months_and_rejects_cross_term_conflicts(store, monkeypatch):
+    lrn = "012345678901"
+    enrollment_id, section_id = 1, 2
+    setup = store.begin()
+    setup.put(storage.roster_key(section_id, enrollment_id), {
+        "id": enrollment_id, "lrn": lrn, "full_name": "Sample Learner", "locked": False, "start_term": 1,
+    })
+    setup.commit()
+    month_key = storage.monthly_attendance_key(enrollment_id, 8)
+    row = SheetRow(2, {"lrn": lrn, "attendance_month": 8, "school_days": 20, "days_present": 18})
+    term = ParsedTerm([row], [])
+    for existing in (False, True):
+        batches = []
+        batch_get = store.many
+
+        def capture(keys):
+            batch = list(keys)
+            if batch:
+                batches.append(set(batch))
+            return batch_get(batch)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(store, "many", capture)
+            with pytest.raises(HTTPException) as rejection:
+                save_term_imports(store, store.begin(), section_id, {2: term} if existing else {1: term, 2: term}, {}, [])
+        assert rejection.value.status_code == 422
+        assert "already reported in Term 1" in str(rejection.value.detail)
+        assert batches == [{month_key}]
+        assert bool(store.get(month_key)) == existing
+        if not existing:
+            save_term_imports(store, store.begin(), section_id, {1: term}, {}, [])
 
 
 def _class_workbook(learner_count):
@@ -212,13 +248,26 @@ def test_full_class_import_reuses_staged_workbook_and_preserves_legacy_and_manua
             calls.append(len(request["TransactItems"]))
             return transact(**request)
 
+        roster_reads = []
+        parse_roster = ecr._roster
+
+        def count_roster_reads(workbook, target):
+            roster_reads.append(target)
+            return parse_roster(workbook, target)
+
         with monkeypatch.context() as patch:
             patch.setattr(dynamodb, "transact_write_items", count_writes)
+            patch.setattr(ecr, "_roster", count_roster_reads)
+            first_term = client.post(f"{section_path}/grades/import?term=1&include_attendance=false", files=workbook)
             imported = client.post(f"{section_path}/grades/import-workbook", files=workbook)
             replayed = client.post(f"{section_path}/grades/import-workbook", files=workbook)
+            term_with_attendance = client.post(f"{section_path}/grades/import?term=1", files=workbook)
+        assert first_term.status_code == 200 and first_term.json()["grades"] == 320
         assert imported.status_code == 200, imported.json()
         assert replayed.status_code == 200 and replayed.json() == imported.json()
-        assert calls == [41]  # One bundled write per learner plus the revision; the replay writes nothing.
+        assert term_with_attendance.status_code == 200 and term_with_attendance.json()["workbook_attendance"] == 440
+        assert len(roster_reads) == 4  # One parse per upload, even when both worksheet types need it.
+        assert calls == [41, 41]  # Each import writes one bundle per learner; the replay writes nothing.
         assert imported.json()["workbook_attendance"] == 440
         assert [term["grades"] for term in imported.json()["terms"].values()] == [320, 320, 320]
 

@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from functools import lru_cache
 from typing import Annotated
 
 from fastapi import APIRouter, Form, HTTPException, UploadFile
@@ -28,18 +29,24 @@ def template_data(form_type: FormType) -> dict | None:
     return records_table().get_item(Key=template_key(form_type), ConsistentRead=True).get("Item")
 
 
-def get_template(form_type: FormType) -> BuiltInTemplate:
-    item = template_data(form_type)
-    if item is None:
-        return built_in_template(form_type)
-    files = file_store()
-    stream = files.client.get_object(Bucket=files.bucket, Key=item["pdf_key"])["Body"]
+@lru_cache(maxsize=2)
+def _template_pdf(bucket: str, key: str) -> bytes:
+    # Each upload has a new object key, so cached bytes cannot hide a replacement.
+    stream = file_store().client.get_object(Bucket=bucket, Key=key)["Body"]
     try:
         pdf = stream.read(MAX_TEMPLATE_BYTES + 1)
     finally:
         stream.close()
     if len(pdf) > MAX_TEMPLATE_BYTES:
         raise HTTPException(409, "The configured template is too large. Ask an administrator to re-upload it.")
+    return pdf
+
+
+def get_template(form_type: FormType) -> BuiltInTemplate:
+    item = template_data(form_type)
+    if item is None:
+        return built_in_template(form_type)
+    pdf = _template_pdf(file_store().bucket, item["pdf_key"])
     return CustomTemplate(pdf, TemplateMapping.model_validate_json(item["mapping_json"]), int(item["page_count"]))
 
 
@@ -62,17 +69,22 @@ def temporary_pdf(pdf: bytes, filename: str, *, inline: bool = False) -> dict[st
 
 def section_signatories(store: Store):
     names: dict[str, str] | None = None
+    resolved: dict[int, dict] = {}
 
     def resolve(detail: dict) -> dict:
         nonlocal names
-        stored = store.signatories(detail["section_id"])
+        section_id = detail["section_id"]
+        if section_id in resolved:
+            return resolved[section_id]
+        stored = store.signatories(section_id)
         adviser_name = stored.get("adviser_name")
         adviser_id = detail["section"].get("adviser_id")
         if not adviser_name and adviser_id is not None:
             if names is None:
                 names = {staff.id: staff.name for staff in aws_staff.directory()}
             adviser_name = names.get(adviser_id)
-        return {"adviser_name": adviser_name, "school_head_name": stored.get("school_head_name")}
+        resolved[section_id] = {"adviser_name": adviser_name, "school_head_name": stored.get("school_head_name")}
+        return resolved[section_id]
 
     return resolve
 
@@ -101,9 +113,14 @@ def sf10_bytes(
 
 @router.get("/templates", response_model=dict[FormType, TemplateStatus])
 def template_status(_staff: Staff):
+    rows = records_table().query(
+        KeyConditionExpression="pk = :partition", ExpressionAttributeValues={":partition": TEMPLATE_PARTITION},
+        ConsistentRead=True,
+    )
+    templates = {row["sk"]: row for row in rows["Items"]}
     statuses = {}
     for form_type in FORM_LABELS:
-        item = template_data(form_type)
+        item = templates.get(form_type)
         statuses[form_type] = TemplateStatus(
             configured=True,
             page_count=int(item["page_count"]) if item else built_in_template(form_type).page_count,
@@ -150,7 +167,7 @@ def upload_template(
 @router.get("/sf9/{enrollment_id}")
 def download_sf9(enrollment_id: RecordId, staff: Staff, store: Store):
     enrollment = store.enrollment_for(staff, enrollment_id)
-    detail = store.enrollment_detail(enrollment)
+    detail = store.enrollment_detail(enrollment, include_next_enrollment=False)
     record = sf9_record_view(detail, section_signatories(store)(detail))
     return temporary_pdf(render_document(get_template("sf9"), [record], "sf9"), "SMART-SF9.pdf")
 
@@ -171,12 +188,15 @@ def download_section(form_type: FormType, section_id: RecordId, staff: Staff, st
         raise HTTPException(413, "This section exceeds the PDF size or page budget. Download individual forms.")
     signatories = section_signatories(store)
     if form_type == "sf9":
+        year = store.year(section["year_id"])
         records = []
         for enrollment, student in rows:
-            detail = store.enrollment_detail(enrollment, student=student, section=section)
+            detail = store.enrollment_detail(
+                enrollment, student=student, section=section, year=year, include_next_enrollment=False,
+            )
             records.append(sf9_record_view(detail, signatories(detail)))
     else:
-        histories = [store.student_history(enrollment["lrn"], staff=staff) for enrollment, _ in rows]
+        histories = store.class_form_histories((student for _, student in rows), staff)
         missing = sum(not history for history in histories)
         if missing:
             if staff.role == "adviser":

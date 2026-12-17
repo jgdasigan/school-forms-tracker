@@ -24,6 +24,7 @@
   "GET /api/release-audit": "JWT",
   "GET /api/release-audit/{id1}/pdf": "JWT",
   "GET /api/requests": "JWT",
+  "GET /api/requests/{id1}": "JWT",
   "GET /api/requests/{id1}/delivery": "JWT",
   "GET /api/requests/{id1}/history": "JWT",
   "GET /api/requests/{id1}/pdf": "JWT",

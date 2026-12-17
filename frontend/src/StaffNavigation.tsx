@@ -18,21 +18,26 @@ export const staffTitles = {
 
 export type StaffView = keyof typeof staffTitles
 type StaffLink = { view: StaffView; icon: typeof School; label?: string }
+type StaffGroup = { id: string; title: string; links: StaffLink[] }
 
-const adviserLinks: StaffLink[] = [
-  { view: 'records', icon: FolderOpen, label: 'Class & Student Management' },
-  { view: 'grades', icon: FileSpreadsheet },
-  { view: 'forms', icon: FileStack, label: 'DepEd Form Generation' },
-  { view: 'monitoring', icon: ListChecks },
-]
-
-const registrarLinks: StaffLink[] = [
+const workspaceLinks: StaffLink[] = [
   { view: 'overview', icon: House },
-  { view: 'releases', icon: FileStack },
-  { view: 'audit', icon: ClipboardList },
+  { view: 'calendar', icon: CalendarDays },
+  { view: 'tasks', icon: ListChecks },
 ]
 
-const registrarGroups: { id: string; title: string; links: StaffLink[] }[] = [
+const adviserGroups: StaffGroup[] = [
+  { id: 'nav-student-records', title: 'Student Management', links: [
+    { view: 'records', icon: FolderOpen },
+    { view: 'grades', icon: FileSpreadsheet },
+    { view: 'promotion', icon: GraduationCap },
+  ] },
+  { id: 'nav-forms-management', title: 'Forms Management', links: [
+    { view: 'forms', icon: FileStack, label: 'DepEd Form Generation' },
+  ] },
+]
+
+const registrarGroups: StaffGroup[] = [
   { id: 'nav-management', title: 'School & Student Management', links: [
     { view: 'setup', icon: School },
     { view: 'advisers', icon: UsersRound },
@@ -42,16 +47,17 @@ const registrarGroups: { id: string; title: string; links: StaffLink[] }[] = [
   { id: 'nav-academic', title: 'Academic Records', links: [
     { view: 'grades', icon: FileSpreadsheet },
     { view: 'forms', icon: FileStack },
-  ] },
-  { id: 'nav-planner', title: 'My Workspace', links: [
-    { view: 'calendar', icon: CalendarDays },
-    { view: 'tasks', icon: ListChecks },
+    { view: 'releases', icon: FileStack },
+    { view: 'audit', icon: ClipboardList },
   ] },
 ]
 
 export function accessibleStaffView(view: StaffView, role: User['role']): StaffView {
-  if (role === 'adviser' && view !== 'overview' && !adviserLinks.some(link => link.view === view)) return 'records'
-  return view
+  if (role !== 'adviser') return view
+  if (view === 'monitoring') return 'promotion'
+  const allowed = workspaceLinks.some(link => link.view === view) ||
+    adviserGroups.some(group => group.links.some(link => link.view === view))
+  return allowed ? view : 'records'
 }
 
 export function StaffNavigation({ role, view, onNavigate }: { role: User['role']; view: StaffView; onNavigate: () => void }) {
@@ -63,9 +69,10 @@ export function StaffNavigation({ role, view, onNavigate }: { role: User['role']
     ))
   }
 
+  const groups = role === 'adviser' ? adviserGroups : registrarGroups
   return <nav aria-label="Staff workspace" onClick={onNavigate}>
-    <div className="nav-standalone">{renderLinks(role === 'adviser' ? adviserLinks : registrarLinks)}</div>
-    {role === 'registrar' && registrarGroups.map(({ id, title, links }) => (
+    <div className="nav-standalone">{renderLinks(workspaceLinks)}</div>
+    {groups.map(({ id, title, links }) => (
       <div key={id} className="nav-group" role="group" aria-labelledby={id}>
         <p className="nav-caption" id={id}>{title}</p>
         {renderLinks(links)}

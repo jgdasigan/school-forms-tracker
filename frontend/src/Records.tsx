@@ -45,7 +45,6 @@ type StudentDetail = Student & {
   promotion_eligible: boolean | null
 }
 type GradeDraft = { id: number; subject: string; grade: string; fixed?: boolean }
-type GradeImportResult = { students: number; grades: number; attendance: number; monthly_attendance?: number; workbook_attendance?: number }
 type Notice = { kind: 'success' | 'error'; message: string; details?: string[]; more?: string }
 type FormType = 'sf9' | 'sf10'
 
@@ -259,13 +258,14 @@ function studentPageTop(viewport: HTMLDivElement, table: HTMLTableElement, page:
     - viewport.getBoundingClientRect().top - (table.tHead?.offsetHeight ?? 0))
 }
 
-function StudentList({ students, selected, onSelect, promotion, paginate }: {
-  students: Student[]; selected?: number; onSelect: (id: number) => void; promotion: boolean; paginate: boolean
+function StudentList({ students, selected, onSelect, view, paginate }: {
+  students: Student[]; selected?: number; onSelect: (id: number) => void; view: RosterView; paginate: boolean
 }) {
   const [query, setQuery] = useState('')
   const [page, setPage] = useState(0)
   const tableViewport = useRef<HTMLDivElement>(null)
   const studentTable = useRef<HTMLTableElement>(null)
+  const showLrnColumn = selected == null && view !== 'monitoring'
   const search = query.trim().toLowerCase()
   const filtered = students.filter((student) =>
     student.full_name.toLowerCase().includes(search) || String(student.lrn).includes(search),
@@ -327,15 +327,22 @@ function StudentList({ students, selected, onSelect, promotion, paginate }: {
           role={paginate ? 'region' : undefined} aria-label={paginate ? 'Student table' : undefined}
           tabIndex={paginate ? 0 : undefined} onScroll={paginate ? syncPage : undefined}>
           <table className="rr-table" ref={paginate ? studentTable : undefined}>
-            <thead><tr><th scope="col">Learner</th><th scope="col">Status</th><th scope="col">Action</th></tr></thead>
+            <thead><tr>
+              <th scope="col">Learner</th>
+              {showLrnColumn && <th scope="col">LRN</th>}
+              <th scope="col">Status</th>
+              <th scope="col">Action</th>
+            </tr></thead>
             <tbody>{filtered.map((student) => (
                 <tr key={student.id} data-selected={selected === student.id}>
-                  <td><strong>{student.full_name}</strong><small>LRN {student.lrn}</small>
+                  <td><strong>{student.full_name}</strong>
+                    {!showLrnColumn && <small>LRN {student.lrn}</small>}
                     {student.start_term > 1 && <small className="rr-flag">Enrolled from Term {student.start_term}</small>}
                   </td>
+                  {showLrnColumn && <td className="rr-student-lrn">{student.lrn}</td>}
                   <td><StudentStatus student={student} /></td>
                   <td><button className="rr-button rr-button--text" type="button" aria-expanded={selected === student.id} onClick={() => onSelect(student.id)}>
-                    {promotion ? 'Review' : 'Open record'}<ChevronRight size={16} aria-hidden="true" />
+                    {view === 'promotion' ? 'Review' : 'Open record'}<ChevronRight size={16} aria-hidden="true" />
                   </button></td>
                 </tr>
             ))}</tbody>
@@ -399,11 +406,11 @@ const rosterHeadings = {
   },
   promotion: {
     title: 'Promotion & Sectioning',
-    description: 'Review final grades and attendance, then confirm promotion decisions and assign learners to their next sections.',
+    description: 'Review final grades, attendance, and placement decisions.',
   },
   grades: {
     title: 'Grade Management',
-    description: 'Choose a class and term to enter or import grades and review learner attendance.',
+    description: 'Choose a class and term to review or edit learner grades and attendance.',
   },
   monitoring: {
     title: 'Student Record Monitoring',
@@ -418,69 +425,24 @@ function RosterHeading({ view }: { view: RosterView }) {
 
 function LearnerTablePanel({ view, children }: { view: RosterView; children: ReactNode }) {
   return <section className="panel rr-panel" aria-label="Learners">
-    {view !== 'grades' && <RosterHeading view={view} />}
+    <RosterHeading view={view} />
     {children}
   </section>
 }
 
-function GradeWorkspace({ section, filters, refresh, children }: {
-  section?: Section; filters: (busy: boolean) => ReactNode; refresh: () => void; children: (term: number) => ReactNode
+function GradeWorkspace({ section, filters, children }: {
+  section?: Section; filters: ReactNode; children: (term: number) => ReactNode
 }) {
   const [term, setTerm] = useState(1)
-  const action = useAction()
-  const busy = Boolean(action.pending)
-  const [gradeRetry, setGradeRetry] = useState<{ file: File; sectionId: number; term: number }>()
-  const path = section && `/sections/${section.id}`
-  function uploadGrades(file: File, includeAttendance = true) {
-    if (!section || !path) return
-    void action.runUpload(file, 'importing', includeAttendance ? 'Importing grades and attendance…' : 'Importing grades…', async onUploadProgress => {
-      setGradeRetry(undefined)
-      try {
-        const result = await api<GradeImportResult>(
-          `${path}/grades/import?term=${term}${includeAttendance ? '' : '&include_attendance=false'}`,
-          { method: 'POST', body: fileBody(file), onUploadProgress },
-        )
-        refresh()
-        const messages = []
-        if (result.students) {
-          const attendanceEntries = result.attendance + (result.monthly_attendance ?? 0)
-          messages.push(`Term ${term} saved: ${result.grades} grades${includeAttendance ? ` and ${attendanceEntries} attendance entries` : ''} for ${result.students} learners.`)
-        }
-        if (!includeAttendance) messages.push('Workbook attendance was not imported.')
-        if (result.workbook_attendance) messages.push(`School-year attendance saved: ${result.workbook_attendance} learner-month entries.`)
-        return successful(messages.join(' '))
-      } catch (error) {
-        if (includeAttendance && isAttendanceImportError(error)) setGradeRetry({ file, sectionId: section.id, term })
-        throw error
-      }
-    })
-  }
 
   return (
     <>
       <section className="panel rr-selectors rr-grade-selectors">
-        <RosterHeading view="grades" />
-        {filters(busy)}
+        {filters}
         <Dropdown className="rr-term-picker" label={<><ClipboardList size={16} aria-hidden="true" /> Term</>}
-          value={term} disabled={!section || busy} onChange={value => {
-            setTerm(Number(value))
-            setGradeRetry(undefined)
-            action.clearNotice()
-          }}
+          value={term} disabled={!section} onChange={value => setTerm(Number(value))}
           options={terms.map(value => ({ value, label: `Term ${value}` }))} />
-        <div className="rr-grade-upload">
-          <WorkbookDropzone label="Upload grades and attendance" action={action} compact disabled={!path} onFile={uploadGrades} />
-        </div>
-        {path && section && <button className="rr-button rr-button--secondary" type="button" disabled={busy}
-          onClick={() => void action.run('downloading', () => download(`${path}/grade-template?term=${term}`, `SMART-grades-${section.id}-term-${term}.xlsx`))}>
-          <ArrowDownToLine size={16} aria-hidden="true" /> Download pre-filled template
-        </button>}
       </section>
-      <NoticeBox notice={action.notice} />
-      {gradeRetry && gradeRetry.sectionId === section?.id && gradeRetry.term === term && (
-        <div><button type="button" className="rr-button rr-button--secondary" disabled={busy}
-          onClick={() => uploadGrades(gradeRetry.file, false)}>Import Term {term} grades only</button></div>
-      )}
       {children(term)}
     </>
   )
@@ -1378,8 +1340,8 @@ function gradeReview(detail: StudentDetail) {
   }))
 }
 
-function PromotionReview({ detail, section, year, years, refresh }: {
-  detail: StudentDetail; section: Section; year: Year; years?: Year[]; refresh: () => void
+function PromotionReview({ detail, section, year, years, refresh, canEdit = true }: {
+  detail: StudentDetail; section: Section; year: Year; years?: Year[]; refresh: () => void; canEdit?: boolean
 }) {
   const action = useAction()
   const saveAction = useAction()
@@ -1402,7 +1364,9 @@ function PromotionReview({ detail, section, year, years, refresh }: {
     ({ subject, estimated }) => !overrides.has(subject) && (detail.start_term > 1 || estimated === null),
   )
   const busy = Boolean(action.pending || saveAction.pending)
-  const canPlace = Boolean(years) && detail.locked && detail.status === 'active' && detail.promotion_eligible !== null
+  const canLock = canEdit && !detail.locked
+  const canPlace = canEdit && Boolean(years) && detail.locked && detail.status === 'active' && detail.promotion_eligible !== null
+  const GradeReview = canEdit ? 'form' : 'div'
   const completion = canPlace && detail.promotion_eligible && section.grade_level === 10
   const targetGrade = section.grade_level + Number(detail.promotion_eligible === true)
   const nextYear = years?.find((entry) => entry.start_year === year.start_year + 1)
@@ -1415,9 +1379,9 @@ function PromotionReview({ detail, section, year, years, refresh }: {
     setDraft(draft ? undefined : gradeDrafts(provisional, [...visibleSubjects, ...subjects], true))
   }
 
-  function saveFinals(event: FormEvent<HTMLFormElement>) {
+  function saveFinals(event: FormEvent) {
     event.preventDefault()
-    if (!draft || busy) return
+    if (!canLock || !draft || busy) return
     void saveAction.run('saving', async () => {
       const { provisional_finals } = await api<{ provisional_finals: FinalGrade[] }>(
         `/enrollments/${detail.id}/provisional-finals`, jsonBody('PUT', { grades: readGrades(draft) }),
@@ -1430,14 +1394,14 @@ function PromotionReview({ detail, section, year, years, refresh }: {
 
   function requestLock(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (detail.locked || busy || draft || requiresConfirmed) return
+    if (!canLock || busy || draft || requiresConfirmed) return
     action.clearNotice()
     setLockConfirmation('')
   }
 
   function lockRecord(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (lockConfirmation !== 'confirm' || detail.locked || busy || draft || requiresConfirmed) return
+    if (!canLock || lockConfirmation !== 'confirm' || busy || draft || requiresConfirmed) return
     void action.run('locking', async () => {
       await api(`/enrollments/${detail.id}/lock`, jsonBody('POST', {
         ...(confirmedAverage !== '' ? { general_average: Number(confirmedAverage) } : {}),
@@ -1450,6 +1414,7 @@ function PromotionReview({ detail, section, year, years, refresh }: {
   }
   function advance(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (!canPlace || busy) return
     void action.run('transferring', async () => {
       if (!completion && !selectedTarget) throw new Error('Select a destination section.')
       await api(`/enrollments/${detail.id}/promote`, jsonBody('POST', completion ? {} : { section_id: Number(selectedTarget) }))
@@ -1476,7 +1441,7 @@ function PromotionReview({ detail, section, year, years, refresh }: {
           </div>
         })}
       </div>
-      {!detail.locked && <form onSubmit={saveFinals}>
+      {!detail.locked && <GradeReview onSubmit={canEdit ? saveFinals : undefined}>
         <table className="rr-table rr-table--bottom-border rr-review-table">
           <colgroup>
             <col />
@@ -1485,10 +1450,10 @@ function PromotionReview({ detail, section, year, years, refresh }: {
           </colgroup>
           <thead><tr><th scope="col">Subject</th>{terms.map((term) => <th scope="col" key={term}>T{term}</th>)}
             <th scope="col"><div className="rr-final-heading">Provisional final
-              <button type="button" className="rr-final-pen" disabled={busy} aria-pressed={Boolean(draft)}
+              {canEdit && <button type="button" className="rr-final-pen" disabled={busy} aria-pressed={Boolean(draft)}
                 aria-label={draft ? 'Cancel editing provisional grades' : 'Edit provisional grades'} onClick={toggleFinalEditor}>
                 {draft ? <X size={11} aria-hidden="true" /> : <Pencil size={11} aria-hidden="true" />}
-              </button>
+              </button>}
             </div></th>
           </tr></thead>
           <tbody>{finalRows.map(({ subject, grade, fixed }, index) => {
@@ -1524,14 +1489,15 @@ function PromotionReview({ detail, section, year, years, refresh }: {
         </table>
         {draft && <p className="rr-help">Leave a field blank to use the calculated grade when one is available.</p>}
         {saveAction.notice?.kind === 'error' && <NoticeBox notice={saveAction.notice} />}
-      </form>}
+      </GradeReview>}
       {detail.finals.length > 0 && <div className="rr-finals"><h3>Final grades</h3><dl>
         {detail.finals.map(({ subject, grade }) => <div key={subject}><dt>{subject}</dt><dd>{displayGrade.format(grade)}</dd></div>)}
         {detail.general_average !== null && <div><dt>General average</dt><dd>{displayGrade.format(detail.general_average)}</dd></div>}
         {detail.promotion_eligible !== null && <div><dt>Placement decision</dt><dd>{detail.promotion_eligible ? 'Eligible to advance' : 'Retain at current grade'}</dd></div>}
       </dl></div>}
       {lockConfirmation === undefined && <NoticeBox notice={action.notice} />}
-      {!detail.locked && (
+      {!canEdit && <p className="rr-help">An administrator locks final grades and confirms next-year placement.</p>}
+      {canLock && (
         <form id={lockFormId} className="rr-form" onSubmit={requestLock}>
           {requiresConfirmed
             ? <p className="rr-flag rr-help">Save provisional grades for subjects with incomplete term grades before locking.</p>
@@ -1550,13 +1516,13 @@ function PromotionReview({ detail, section, year, years, refresh }: {
       )}
       <SchoolYearAttendance detail={detail} showTotals />
       </div>
-      {!detail.locked && <div className="rr-promotion-footer">
+      {canLock && <div className="rr-promotion-footer">
         <button className="rr-button" type="submit" form={lockFormId} disabled={busy || Boolean(draft) || requiresConfirmed}
           aria-haspopup="dialog">
           <LockKeyhole size={16} aria-hidden="true" /> Lock final grades
         </button>
       </div>}
-      {!detail.locked && lockConfirmation !== undefined && (
+      {canLock && lockConfirmation !== undefined && (
         <Modal title="Lock final grades?"
           description={
             <span>
@@ -1673,7 +1639,6 @@ function SectionWorkspace({ view, section, year, years, registrar, refresh, revi
   const [selected, setSelected] = useState<number>()
   const detailPanel = useRef<HTMLDivElement>(null)
   const detail = useRemote<StudentDetail>(selected == null ? undefined : `/enrollments/${selected}`, revision)
-  const promotion = view === 'promotion'
   useEffect(() => {
     if (selected == null) return
     detailPanel.current?.focus({ preventScroll: true })
@@ -1683,14 +1648,15 @@ function SectionWorkspace({ view, section, year, years, registrar, refresh, revi
     <div className={`rr-roster-layout${selected != null ? ' rr-roster-layout--selected' : ''}`}>
       <LearnerTablePanel view={view}>
         <RemoteStatus busy={roster.busy && !roster.data} error={roster.error} onRetry={roster.refresh} />
-        {roster.data && <StudentList students={roster.data} selected={selected} promotion={promotion} paginate={paginate}
+        {roster.data && <StudentList students={roster.data} selected={selected} view={view} paginate={paginate}
           onSelect={(id) => setSelected(id === selected ? undefined : id)} />}
       </LearnerTablePanel>
       {selected != null && (
         <div className="rr-detail" ref={detailPanel} tabIndex={-1} role="region" aria-label="Selected learner record">
           <RemoteStatus busy={detail.busy && !detail.data} error={detail.error} onRetry={detail.refresh} />
           {detail.data && <>
-            {view === 'promotion' && <PromotionReview key={selected} detail={detail.data} section={section} year={year} years={years} refresh={refresh} />}
+            {view === 'promotion' && <PromotionReview key={selected} detail={detail.data} section={section} year={year} years={years}
+              refresh={refresh} canEdit={registrar} />}
             {view === 'grades' && <LearnerGradeEditor key={`${selected}-${term}`} detail={detail.data} term={term} refresh={detail.refresh} />}
             {(view === 'records' || view === 'monitoring') && <MasterlistProfile key={selected} detail={detail.data}
               registrar={registrar} refresh={refresh} monitoring={view === 'monitoring'} />}
@@ -2354,14 +2320,13 @@ export function Records({ user, view, schoolYears, preferredYearId, preferredSec
   const [headerDialogOpen, setHeaderDialogOpen] = useState(false)
   const registrar = user.role === 'registrar'
   const showMasterlistUpload = view === 'records'
-  const canAccess = view !== 'promotion' || registrar
   const paginate = view === 'records' || view === 'promotion' || view === 'grades' || view === 'monitoring'
-  const pageLayout = view === 'setup' || view === 'forms' ? view : paginate && canAccess ? 'roster' : undefined
+  const pageLayout = view === 'setup' || view === 'forms' ? view : 'roster'
   const years = schoolYears.data ?? []
   const yearId = years.find(entry => entry.active)?.id
   const selectedYearId = yearOverride && yearOverride.external === yearId ? yearOverride.id : preferredYearId ?? yearId
   const year = years.find((entry) => entry.id === selectedYearId) ?? years.find((entry) => entry.active) ?? years[0]
-  const sectionResponse = useRemote<Section[]>(canAccess && year ? `/sections?year_id=${year.id}` : undefined)
+  const sectionResponse = useRemote<Section[]>(year ? `/sections?year_id=${year.id}` : undefined)
   const sections = sectionResponse.data ?? []
   const section = sections.find((entry) => entry.id === sectionId) ?? sections[0]
   const roster = useRemote<Student[]>(paginate && section ? `/sections/${section.id}/students` : undefined)
@@ -2395,55 +2360,49 @@ export function Records({ user, view, schoolYears, preferredYearId, preferredSec
     const loading = sectionLoading || (roster.busy && !roster.data)
     const pending = <p className="rr-loading" role="status">{sectionLoading ? 'Loading sections…' : 'Loading learners…'}</p>
     const empty = !schoolYears.busy && !schoolYears.error && !sectionResponse.busy && !sectionResponse.error &&
-      <Empty title={year ? 'No sections available' : 'No school years yet'} standalone={rosterView === 'grades'}>
+      <Empty title={year ? 'No sections available' : 'No school years yet'}>
         {registrar ? 'Add a school year and its sections in School Year & Class Setup.' : 'Contact the administrator to check your section assignment.'}
       </Empty>
     return <div className="rr-section-content">
-      {loading && rosterView === 'grades' ? <div className="panel rr-section-pending">
-        {pending}
-      </div> : <div className="rr-section-result" key={`${year?.id ?? ''}:${section?.id ?? ''}`}>
+      <div className="rr-section-result" key={`${year?.id ?? ''}:${section?.id ?? ''}`}>
         {!loading && sectionStatus}
         {!loading && year && section
           ? <SectionWorkspace view={rosterView} section={section} year={year} years={years} registrar={registrar}
             refresh={refreshRoster} revision={detailRevision} roster={roster} paginate={paginate} term={term} />
-          : rosterView === 'grades' ? empty : <div className="rr-roster-layout">
+          : <div className="rr-roster-layout">
             <LearnerTablePanel view={rosterView}>{loading ? pending : empty}</LearnerTablePanel>
           </div>}
-      </div>}
+      </div>
     </div>
   }
   return (
-    <div className={pageLayout ? `rr-page rr-page--${pageLayout}` : 'rr-page'}>
-      {!canAccess ? <Empty title="Administrator access required" standalone>Only administrators can use this workflow.</Empty> : <>
-        {view !== 'forms' && yearStatus}
-        {view === 'setup' ? (
-          <SchoolSetup registrar={registrar} {...setupData} />
-        ) : view === 'forms' ? (
-          <FormsWorkflow key={year?.id} year={year} sections={sections} yearPicker={yearPicker} yearStatus={yearStatus}
-            sectionStatus={sectionStatus} registrar={registrar} />
-        ) : view === 'grades' && year ? (
-          <GradeWorkspace key={`${year.id}:${section?.id ?? ''}`} section={section} refresh={refreshDetails}
-            filters={busy => <>{yearPicker(true, busy)}<SectionPicker {...sectionPickerProps} searchable disabled={busy} /></>}>
-            {term => sectionContent('grades', term)}
-          </GradeWorkspace>
-        ) : <>
-          {(year || showMasterlistUpload || view === 'grades') && <section className="panel rr-selectors">
-            {view === 'grades' && <RosterHeading view={view} />}
-            {year && <>{yearPicker()}{sectionPicker}</>}
-            {(showMasterlistUpload || (paginate && year)) && <div className="rr-header-tools">
-              {showMasterlistUpload && <button type="button" className="rr-button rr-button--secondary"
-                aria-haspopup="dialog" onClick={() => setHeaderDialogOpen(true)}>
-                <Upload size={16} aria-hidden="true" /> Upload masterlist
-              </button>}
-              {paginate && year && <span className="rr-badge rr-student-count" data-pending={studentCount === undefined}
-                aria-hidden={studentCount === undefined}>
-                <UsersRound size={15} aria-hidden="true" /> {studentCount ?? '—'} {studentCount === 1 ? 'student' : 'students'}
-              </span>}
-            </div>}
-          </section>}
-          {showMasterlistUpload && headerDialogOpen && <SetupDialog tile={masterlistTile} registrar={registrar} onClose={() => setHeaderDialogOpen(false)} {...setupData} />}
-          {sectionContent(view)}
-        </>}
+    <div className={`rr-page rr-page--${pageLayout}`}>
+      {view !== 'forms' && yearStatus}
+      {view === 'setup' ? (
+        <SchoolSetup registrar={registrar} {...setupData} />
+      ) : view === 'forms' ? (
+        <FormsWorkflow key={year?.id} year={year} sections={sections} yearPicker={yearPicker} yearStatus={yearStatus}
+          sectionStatus={sectionStatus} registrar={registrar} />
+      ) : view === 'grades' && year ? (
+        <GradeWorkspace key={`${year.id}:${section?.id ?? ''}`} section={section} filters={<>{yearPicker()}{sectionPicker}</>}>
+          {term => sectionContent('grades', term)}
+        </GradeWorkspace>
+      ) : <>
+        {(year || showMasterlistUpload) && <section className="panel rr-selectors">
+          {year && <>{yearPicker()}{sectionPicker}</>}
+          {(showMasterlistUpload || (paginate && year)) && <div className="rr-header-tools">
+            {showMasterlistUpload && <button type="button" className="rr-button rr-button--secondary"
+              aria-haspopup="dialog" onClick={() => setHeaderDialogOpen(true)}>
+              <Upload size={16} aria-hidden="true" /> Upload masterlist
+            </button>}
+            {paginate && year && <span className="rr-badge rr-student-count" data-pending={studentCount === undefined}
+              aria-hidden={studentCount === undefined}>
+              <UsersRound size={15} aria-hidden="true" /> {studentCount ?? '—'} {studentCount === 1 ? 'student' : 'students'}
+            </span>}
+          </div>}
+        </section>}
+        {showMasterlistUpload && headerDialogOpen && <SetupDialog tile={masterlistTile} registrar={registrar} onClose={() => setHeaderDialogOpen(false)} {...setupData} />}
+        {sectionContent(view)}
       </>}
     </div>
   )

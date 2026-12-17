@@ -317,6 +317,10 @@ def test_authenticated_workflow_from_masterlist_to_sf10_release(client, monkeypa
         "recipient_contact": "records@example.com", "pdf_available": True,
     }]
     assert client.get("release-audit?offset=1", headers=registrar).json() == []
+    assert released["id"] not in {
+        row["id"] for row in client.get("requests?include_released=false", headers=registrar).json()
+    }
+    assert client.get(f"requests/{released['id']}", headers=registrar).json()["status"] == "Released"
     assert client.post("auth/logout", headers=registrar).status_code == 204
     assert client.get("auth/me", headers=registrar).status_code == 401
 
@@ -433,6 +437,29 @@ def test_public_lookup_masks_short_name_parts_for_legacy_requests(client):
     assert details["masked_student_name"] == "É••• ••• D••• •••"
     assert details["masked_requester_name"] is None
     assert "full_name" not in details and "lrn" not in details
+
+
+def test_release_audit_search_and_date_range_use_manila_dates_before_paging(client):
+    registrar = signed_in(client, REGISTRAR)
+    lrn = "012345678901"
+    add_learner(lrn)
+    ids = []
+    for day, recipient in ((1, "School Office"), (2, "School Office"), (2, "Records Clerk")):
+        entry = post(client, "requests", registrar, lrn=lrn, requester_name=recipient, last_school_year="2026-2027",
+                     purpose="Transfer record", receiving_school="Another School", source="Walk-in")
+        ids.append(entry["id"])
+        with Session(main.engine) as db:
+            request = db.get(releases.ReleaseRequest, entry["id"])
+            request.status = "Released"
+            request.released_at = datetime(2026, 3, day, 16, tzinfo=timezone.utc)
+            request.recipient = recipient
+            db.commit()
+    assert ids == sorted(set(ids))
+    day_two = "release-audit?start=2026-03-02&end=2026-03-02"
+    response = client.get(f"{day_two}&q=school&limit=1", headers=registrar)
+    assert response.status_code == 200 and [row["id"] for row in response.json()] == ids[:1]
+    assert client.get(f"{day_two}&q=%25", headers=registrar).json() == []
+    assert client.get("release-audit?start=2026-03-03&end=2026-03-02", headers=registrar).status_code == 422
 
 
 def test_sf10_lrn_check_returns_only_a_match_and_does_not_create_requests(client):

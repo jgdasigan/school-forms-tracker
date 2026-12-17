@@ -114,6 +114,8 @@ Registrar = Annotated[StaffIdentity, Depends(registrar_identity)]
 
 @router.get("/auth/me", response_model=StaffProfile)
 def profile(staff: Staff, credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)]):
+    from .aws_staff_directory import DirectoryStore
+
     if credentials is None:
         raise HTTPException(401, "A Cognito access token is required.")
     client = cognito_client()
@@ -128,6 +130,7 @@ def profile(staff: Staff, credentials: Annotated[HTTPAuthorizationCredentials | 
     name = " ".join(filter(None, (attributes.get("given_name"), attributes.get("family_name"))))
     if not email or not name:
         raise HTTPException(403, "Ask your school administrator to complete your email and name in Cognito.")
+    DirectoryStore().mark_signed_in(staff.subject)
     return StaffProfile(id=staff.subject, name=name, email=email, role=staff.role)
 
 

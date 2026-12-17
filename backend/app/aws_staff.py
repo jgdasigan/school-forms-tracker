@@ -7,6 +7,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import APIRouter, HTTPException, Response
 
 from .aws_academic_storage import AcademicStore, section_key
+from .aws_staff_directory import DirectoryStore
 from .aws_workspace import Registrar, StaffProfile, cognito_client, revoked_staff_key, staff_access_revoked
 from .staff_domain import StaffDirectoryEntry, StaffInvitation, StaffInvitationResult, StaffSection
 
@@ -28,8 +29,34 @@ class StaffMember:
     def can_resend(self) -> bool:
         return self.enabled and self.cognito_status == TEMPORARY_PASSWORD
 
+    @property
+    def available(self) -> bool:
+        return self.enabled and self.cognito_status not in {"ARCHIVED", "COMPROMISED"}
 
-def _members(*, include_unavailable: bool = False) -> list[StaffMember]:
+    @classmethod
+    def from_cache(cls, item: dict):
+        return cls(StaffProfile.model_validate(item["profile"]), item["username"], item["cognito_status"], item["enabled"])
+
+    def cached(self) -> dict:
+        return {
+            "profile": self.profile.model_dump(), "username": self.username,
+            "cognito_status": self.cognito_status, "enabled": self.enabled,
+        }
+
+
+def _member_profile(user: dict, attributes: list[dict], role) -> StaffMember | None:
+    values = {attribute["Name"]: attribute["Value"] for attribute in attributes}
+    subject, email = values.get("sub"), values.get("email")
+    if not subject or not email:
+        return None
+    name = " ".join(filter(None, (values.get("given_name"), values.get("family_name"))))
+    return StaffMember(
+        profile=StaffProfile(id=subject, name=name or email, email=email, role=role),
+        username=user["Username"], cognito_status=user["UserStatus"], enabled=user["Enabled"],
+    )
+
+
+def _load_members() -> list[dict]:
     client = cognito_client()
     pool_id = os.environ["SMART_COGNITO_POOL_ID"]
     people: dict[str, StaffMember] = {}
@@ -38,36 +65,32 @@ def _members(*, include_unavailable: bool = False) -> list[StaffMember]:
             pages = client.get_paginator("list_users_in_group").paginate(UserPoolId=pool_id, GroupName=group)
             for page in pages:
                 for user in page["Users"]:
-                    enabled = user["Enabled"]
-                    status = user["UserStatus"]
-                    if not include_unavailable and (not enabled or status in {"ARCHIVED", "COMPROMISED"}):
-                        continue
-                    attributes = {attribute["Name"]: attribute["Value"] for attribute in user.get("Attributes", [])}
-                    subject = attributes.get("sub")
-                    email = attributes.get("email")
-                    if not subject or not email or subject in people:
-                        continue
-                    name = " ".join(filter(None, (attributes.get("given_name"), attributes.get("family_name"))))
-                    people[subject] = StaffMember(
-                        profile=StaffProfile(id=subject, name=name or email, email=email, role=role),
-                        username=user["Username"],
-                        cognito_status=status,
-                        enabled=enabled,
-                    )
+                    if member := _member_profile(user, user.get("Attributes", []), role):
+                        people.setdefault(member.profile.id, member)
         except client.exceptions.ResourceNotFoundException:
             # A pool can be set up with administrators before an adviser group is created.
             continue
-    return sorted(people.values(), key=lambda member: (member.profile.name.casefold(), member.profile.id))
+    return [member.cached() for member in people.values()]
+
+
+def _members() -> list[StaffMember]:
+    members = map(StaffMember.from_cache, DirectoryStore().list(_load_members))
+    return sorted(members, key=lambda member: (member.profile.name.casefold(), member.profile.id))
 
 
 def directory() -> list[StaffProfile]:
-    return [member.profile for member in _members()]
+    return [member.profile for member in _members() if member.available]
 
 
 def require_adviser(subject: str) -> StaffProfile:
-    for user in directory():
-        if user.id == subject and user.role == "adviser" and not staff_access_revoked(subject):
-            return user
+    try:
+        member = _staff_member(subject)
+    except HTTPException as error:
+        if error.status_code != 404:
+            raise
+    else:
+        if member.available and member.profile.role == "adviser" and not staff_access_revoked(subject):
+            return member.profile
     raise HTTPException(422, "Choose an enabled Cognito user in the adviser group.")
 
 
@@ -141,6 +164,7 @@ def invite_staff(data: StaffInvitation, _staff: Registrar):
             raise HTTPException(502, "Cognito could not assign the role or clean up the unsent account. Review the user in the Cognito console.") from error
         raise HTTPException(502, "Cognito could not assign the role. Check that the admin and adviser groups exist and try again.") from error
 
+    DirectoryStore().invalidate()
     if store is not None and section_id is not None:
         try:
             mutation = store.begin()
@@ -159,7 +183,7 @@ def staff_directory(staff: Registrar):
     for section in store.sections(staff):
         if section["adviser_id"] is not None:
             sections[section["adviser_id"]].append(StaffSection.model_validate(section))
-    members = _members(include_unavailable=True)
+    members = _members()
     revoked = store.many(revoked_staff_key(member.profile.id) for member in members if member.can_resend)
     return [
         StaffDirectoryEntry(
@@ -173,9 +197,26 @@ def staff_directory(staff: Registrar):
 
 
 def _staff_member(subject: str) -> StaffMember:
-    member = next((member for member in _members(include_unavailable=True) if member.profile.id == subject), None)
-    if member is None:
-        raise HTTPException(404, "Staff account not found.")
+    missing_account = HTTPException(404, "Staff account not found.")
+    cached = DirectoryStore().lookup(subject, _load_members)
+    if cached is None:
+        raise missing_account
+    client = cognito_client()
+    account = {"UserPoolId": os.environ["SMART_COGNITO_POOL_ID"], "Username": cached["username"]}
+    try:
+        user = client.admin_get_user(**account)
+        attributes = user.get("UserAttributes", [])
+        if not any(item["Name"] == "sub" and item["Value"] == subject for item in attributes):
+            raise missing_account
+        pages = client.get_paginator("admin_list_groups_for_user").paginate(**account)
+        groups = {group["GroupName"] for page in pages for group in page["Groups"]}
+    except ClientError as error:
+        if _error_code(error) == "UserNotFoundException":
+            raise missing_account from error
+        raise
+    role = next((role for group, role in STAFF_GROUPS.items() if group in groups), None)
+    if not role or not (member := _member_profile(user, attributes, role)):
+        raise missing_account
     return member
 
 
@@ -209,4 +250,5 @@ def delete_staff(id: str, staff: Registrar):
         if _error_code(error) != "UserNotFoundException":
             logger.warning("Cognito account deletion failed: %s", _error_code(error))
             raise HTTPException(502, "Account access was removed, but Cognito did not confirm deletion. Try deleting the account again.") from error
+    DirectoryStore().invalidate(deleted_subject=id)
     return Response(status_code=204)

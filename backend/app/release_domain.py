@@ -1,13 +1,27 @@
 import re
 import secrets
-from datetime import datetime, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Annotated, Literal
 
 from email_validator import EmailNotValidError, validate_email
+from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, StringConstraints, computed_field, field_serializer, field_validator
 
 
 Status = Literal["Pending", "Processing", "Ready for Release", "Released", "On Hold", "Rejected"]
+AUDIT_SEARCH_FIELDS = ("ticket", "releasing_staff", "recipient", "recipient_contact")
+
+
+def audit_date_bounds(start: date | None, end: date | None) -> tuple[datetime | None, datetime | None]:
+    if start is not None and end is not None and start > end:
+        raise HTTPException(422, "The end date must be on or after the start date.")
+    manila = timezone(timedelta(hours=8))
+    try:
+        first = datetime.combine(start, time.min, manila).astimezone(timezone.utc) if start else None
+        last = datetime.combine(end, time.min, manila).astimezone(timezone.utc) + timedelta(days=1) if end else None
+    except OverflowError as error:
+        raise HTTPException(422, "Choose dates within the supported calendar range.") from error
+    return first, last
 
 
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]

@@ -74,7 +74,7 @@ The table starts at **5 RCU / 5 WCU**, with no autoscaling. Check account-wide u
 
 Whole-class workbook imports write many grades and attendance entries at once. If DynamoDB shows throttling during imports, set `dynamodb_billing_mode = "PAY_PER_REQUEST"` in `terraform.tfvars` to use on-demand capacity. On-demand DynamoDB charges per request and does not use the free provisioned capacity allowance.
 
-The masterlist follow-up import bundles worksheet entries by learner to reduce DynamoDB writes. Existing individual records remain readable without a migration. After a bundled import has been saved, use a backend that supports bundled records if you need to roll back a release; earlier packages only read individual records.
+ECR grade and attendance imports bundle worksheet entries by learner to reduce DynamoDB writes. A 40-learner combined import is covered by a test that verifies 41 transaction actions (one bundle per learner plus the revision). Existing individual records remain readable without a migration. After a bundled import has been saved, use a backend that supports bundled records if you need to roll back a release; earlier packages only read individual records.
 
 ### Roster lookup rollout
 
@@ -89,6 +89,12 @@ python infra/aws/backfill_rosters.py --region '<stack-region>' --table '<records
 The command reports counts without writing. Add `--section <id>` to verify one section first, and add `--apply` to populate missing summaries. Rerun after interruption or after a SQLite migration. If another academic write conflicts, completed sections stay committed; rerun to finish. Use the summary-aware Lambda for subsequent academic writes so stored summaries stay current.
 
 Authenticated workspace routes default to **20 requests/sec, burst 40 per route**, configurable via `staff_route_throttle`. Public routes retain **2 requests/sec, burst 5**. After deployment, check the browser's roster request count and median/p95 latency, API Gateway `4xx` and `IntegrationLatency`, Lambda `Duration` and cold-start `Init Duration` in logs, and DynamoDB `ReadThrottleEvents` / `WriteThrottleEvents`. A higher API Gateway limit does not increase DynamoDB capacity.
+
+### Staff directory and pre-deployment checks
+
+The first directory read populates a DynamoDB snapshot from the Cognito staff groups. Normal reads reuse it for two minutes; a refresh in progress or a temporary Cognito failure can serve a snapshot up to 15 minutes old. SMART account changes invalidate the snapshot, and resend, delete, and adviser assignment verify the account directly in Cognito.
+
+On staging, compare cold and warm timings for a 40-learner roster, a combined ECR import, and an SF9/SF10 class download. Confirm advisers see only their assigned records and that released requests leave the active queue and appear in the audit. Audit date filters use Philippine time and read the matching DynamoDB date range; free-text search within that range still examines matching-date entries.
 
 ## Migrate an existing SQLite database
 

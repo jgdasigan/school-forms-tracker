@@ -3,7 +3,7 @@ from urllib.parse import urlsplit
 
 import pytest
 import requests
-from fastapi import Request
+from fastapi import HTTPException, Request
 from fastapi.testclient import TestClient
 from pypdf import PdfReader
 from reportlab.pdfgen.canvas import Canvas
@@ -13,8 +13,8 @@ moto = pytest.importorskip("moto")
 
 from botocore.stub import Stubber
 
-from app import aws_staff, aws_workspace
-from app.aws_academic_storage import CONTROL, AcademicStore, roster_key
+from app import aws_releases, aws_staff, aws_workspace
+from app.aws_academic_storage import CONTROL, SECTIONS, AcademicStore, roster_key, section_name_prefix, signatories_key
 from app.aws_files import file_store
 from app.aws_release_storage import request_key
 from app.aws_workspace import StaffProfile
@@ -54,6 +54,13 @@ def application(monkeypatch):
             "adviser-one": StaffProfile(id="adviser-one", role="adviser", name="Adviser One", email="one@example.test"),
             "adviser-two": StaffProfile(id="adviser-two", role="adviser", name="Adviser Two", email="two@example.test"),
         }
+        def assigned_adviser(subject: str):
+            adviser = profiles.get(subject)
+            if adviser is None or adviser.role != "adviser" or aws_workspace.staff_access_revoked(subject):
+                raise HTTPException(422, "Choose an enabled Cognito user in the adviser group.")
+            return adviser
+
+        monkeypatch.setattr(aws_staff, "require_adviser", assigned_adviser)
         monkeypatch.setattr(aws_staff, "directory", lambda: list(profiles.values()))
 
         def actor(request: Request):
@@ -177,9 +184,12 @@ def test_staff_deletion_revokes_existing_token_and_allows_cognito_retry(applicat
     }
 
     with Stubber(cognito) as stub:
+        for group, users in (("admin", []), ("adviser", [user])):
+            stub.add_response("list_users_in_group", {"Users": users}, {"UserPoolId": pool_id, "GroupName": group})
         for retry in (False, True):
-            for group, users in (("admin", []), ("adviser", [user])):
-                stub.add_response("list_users_in_group", {"Users": users}, {"UserPoolId": pool_id, "GroupName": group})
+            stub.add_response("admin_get_user", {key: value for key, value in user.items() if key != "Attributes"} |
+                              {"UserAttributes": user["Attributes"]}, account)
+            stub.add_response("admin_list_groups_for_user", {"Groups": [{"GroupName": "adviser"}]}, account)
             if retry:
                 stub.add_response("admin_delete_user", {}, account)
             else:
@@ -233,7 +243,7 @@ def test_aws_form_upload_and_download_permissions(application):
     assert "Sample Learner" in PdfReader(BytesIO(rendered)).pages[0].extract_text()
 
 
-def test_sf10_requests_release_history_and_signed_pdfs(application):
+def test_sf10_requests_release_history_and_signed_pdfs(application, monkeypatch):
     client, table = application
     create_record(client)
     assert client.get("public/requests/options").json() == {"email_updates": False}
@@ -263,7 +273,9 @@ def test_sf10_requests_release_history_and_signed_pdfs(application):
     assert client.patch(path, headers=ADMIN, json={"status": "Ready for Release"}).status_code == 200
     assert client.get(f"{path}/release-readiness", headers=ADMIN).status_code == 204
     release = {"status": "Released", "recipient": "Verified Recipient", "recipient_contact": "09123456789"}
-    released = client.patch(path, headers=ADMIN, json=release)
+    with monkeypatch.context() as patch:
+        patch.setattr(aws_releases, "now", lambda: "2026-03-01T16:00:00.000000+00:00")
+        released = client.patch(path, headers=ADMIN, json=release)
     assert released.status_code == 200, released.text
     assert "document_key" not in released.json() and "recipient_contact" not in released.json()
     assert client.patch(path, headers=ADMIN, json=release).status_code == 200
@@ -271,6 +283,33 @@ def test_sf10_requests_release_history_and_signed_pdfs(application):
     assert client.post(f"{path}/delivery", headers=ADMIN).json()["access_code"] == code
     audit = client.get("release-audit", headers=ADMIN).json()
     assert audit[0]["recipient_contact"] == release["recipient_contact"]
+    dynamodb = aws_workspace.records_table().meta.client
+    query = dynamodb.query
+    queries = []
+
+    def observe(**request):
+        queries.append(request)
+        return query(**request)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(dynamodb, "query", observe)
+        assert client.get("requests?limit=1", headers=ADMIN).json()[0]["id"] == request_id
+        assert client.get("release-audit?limit=1", headers=ADMIN).json() == audit
+        assert client.get("requests?status=Released&q=learner", headers=ADMIN).json()[0]["id"] == request_id
+        assert client.get("requests?status=Pending&q=learner", headers=ADMIN).json() == []
+    assert [query["Limit"] for query in queries[:2]] == [1, 1]
+    assert all(query["FilterExpression"] == "#status = :status" for query in queries[2:])
+    later = client.post("public/requests", json=fields).json()
+    queue = client.get("requests?include_released=false&limit=1&order=oldest", headers=ADMIN).json()
+    assert queue[0]["id"] > request_id and queue[0]["ticket"] == later["ticket"]
+    assert client.get("requests?include_released=false&offset=1", headers=ADMIN).json() == []
+    assert client.get("requests?include_released=false&status=Released", headers=ADMIN).json() == []
+    assert client.get(path, headers=ADMIN).json()["status"] == "Released"
+    assert client.get(path, headers=ADVISER).status_code == 403
+    assert client.get("release-audit?start=2026-03-02&end=2026-03-02&q=verified", headers=ADMIN).json() == audit
+    assert client.get("release-audit?end=2026-03-01", headers=ADMIN).json() == []
+    assert client.get("release-audit?start=2026-03-03", headers=ADMIN).json() == []
+    assert client.get("release-audit?start=2026-03-03&end=2026-03-02", headers=ADMIN).status_code == 422
     assert [event["status"] for event in client.get(f"{path}/history", headers=ADMIN).json()] == [
         "Pending", "Processing", "Ready for Release", "Released",
     ]
@@ -338,6 +377,59 @@ def test_aws_adviser_sf10_only_renders_assigned_locked_history(application):
     assert AcademicStore(table).student_history(LRN, staff=aws_workspace.StaffIdentity(
         subject="unassigned", role="adviser",
     )) == []
+
+
+@pytest.mark.parametrize("form_type", ["sf9", "sf10"])
+def test_class_pdfs_lookup_shared_year_and_signatories_once(application, monkeypatch, form_type):
+    client, _ = application
+    section_id, _ = create_record(client)
+    second = client.post("history", headers=ADMIN, json={
+        "section_id": section_id, "lrn": "012345678902", "full_name": "Second Learner",
+        "finals": [{"subject": "Mathematics", "grade": 87}], "status": "active",
+    })
+    assert second.status_code == 201, second.text
+    dynamodb = aws_workspace.records_table().meta.client
+    get_item, batch_get = dynamodb.get_item, dynamodb.batch_get_item
+    reads = []
+
+    def observe_get(**request):
+        reads.append((request["Key"]["pk"], request["Key"]["sk"]))
+        return get_item(**request)
+
+    def observe_batch(**request):
+        reads.extend((key["pk"], key["sk"]) for keys in request["RequestItems"].values() for key in keys["Keys"])
+        return batch_get(**request)
+
+    monkeypatch.setattr(dynamodb, "get_item", observe_get)
+    monkeypatch.setattr(dynamodb, "batch_get_item", observe_batch)
+    response = client.get(f"forms/{form_type}/sections/{section_id}", headers=ADVISER)
+    pdf = PdfReader(BytesIO(download(response)))
+    text = " ".join(page.extract_text() for page in pdf.pages)
+    assert "Sample Learner" in text and "Second Learner" in text
+    assert reads.count((aws_workspace.YEARS_PARTITION, "YEAR#2026")) == 1
+    assert reads.count(signatories_key(section_id)) == 1
+
+
+def test_section_listing_queries_only_the_requested_year(application, monkeypatch):
+    client, _ = application
+    section_id, _ = create_record(client)
+    previous_year = client.post("years", headers=ADMIN, json={"name": "2025-2026"}).json()["id"]
+    assert client.post("sections", headers=ADMIN, json={
+        "year_id": previous_year, "name": "Prior section", "grade_level": 9, "adviser_id": "adviser-one",
+    }).status_code == 201
+    dynamodb = aws_workspace.records_table().meta.client
+    query = dynamodb.query
+    queries = []
+
+    def observe(**request):
+        queries.append(request["ExpressionAttributeValues"])
+        return query(**request)
+
+    monkeypatch.setattr(dynamodb, "query", observe)
+    response = client.get("sections?year_id=2026", headers=ADVISER)
+    assert response.status_code == 200 and [row["id"] for row in response.json()] == [section_id]
+    assert queries == [{":partition": SECTIONS, ":prefix": section_name_prefix(2026)}]
+    assert client.get("sections?year_id=2026", headers=OTHER).json() == []
 
 
 def test_roster_backfill_preserves_legacy_and_projected_learners(application):
