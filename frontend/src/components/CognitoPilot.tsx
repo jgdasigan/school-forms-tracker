@@ -6,6 +6,7 @@ import {
   endCognitoSession, type RequiredAttribute,
 } from '../lib/cognito'
 import { EntryLayout } from './EntryLayout'
+import { LoadingStatus } from './LoadingStatus'
 
 type Status =
   | { phase: 'checking' }
@@ -120,7 +121,7 @@ export default function CognitoWorkspace({ children }: {
   }
 
   if (status.phase === 'checking') {
-    return <div className="app-loading" role="status"><p>Checking your sign-in…</p></div>
+    return <LoadingStatus className="app-loading">Checking your sign-in…</LoadingStatus>
   }
 
   if (status.phase === 'signed-in') return children(status.user, closeSession, cognitoApi)
