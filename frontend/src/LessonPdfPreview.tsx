@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { getDocument, GlobalWorkerOptions, type PDFDocumentProxy } from 'pdfjs-dist'
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
+import { LoadingStatus } from './components/LoadingStatus'
 
 GlobalWorkerOptions.workerSrc = workerUrl
 
@@ -152,6 +153,6 @@ export default function LessonPdfPreview({ file, thumbnail, zoom = 100 }: {
   const doc = loaded?.file === file ? loaded : undefined
   if (thumbnail) return doc ? <PageCanvas pdf={doc.pdf} page={1} thumbnail={thumbnail === true ? compactThumbnail : thumbnail} /> : null
   if (failedFile === file) return <p role="alert">This PDF couldn’t be previewed. You can still download it.</p>
-  if (!doc) return <p role="status">Loading PDF pages…</p>
+  if (!doc) return <LoadingStatus>Loading PDF pages…</LoadingStatus>
   return <PdfPages pdf={doc.pdf} ratio={doc.ratio} zoom={zoom} />
 }

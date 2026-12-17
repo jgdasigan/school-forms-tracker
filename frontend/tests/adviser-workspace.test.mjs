@@ -61,6 +61,14 @@ test('the SF10 workspace separates the active queue and released requests from t
   assert.match(audit, /Release date range|Loading date filter/)
 })
 
+test('the SF10 queue and audit use the centered, announced loading state', () => {
+  const queue = renderToStaticMarkup(createElement(Requests))
+  assert.match(queue, /queue-column-headings[^]*<div class="loading-status" role="status">Loading requests…<\/div>/)
+  assert.match(queue, /<div class="loading-status" role="status">Loading release log…<\/div>/)
+  const audit = renderToStaticMarkup(createElement(ReleaseAudit))
+  assert.match(audit, /<div class="loading-status loading-status--compact" role="status">Loading date filter…<\/div>/)
+})
+
 test('staff search combines name, email, and section with the selected grade', () => {
   const people = [
     { id: 'one', name: 'Maria Santos', email: 'maria@school.test', sections: [

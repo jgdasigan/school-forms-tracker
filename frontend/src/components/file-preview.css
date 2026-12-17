@@ -1,5 +1,6 @@
 .modal.attachment-preview-modal { width: min(58rem, calc(100% - 1.25rem)); }
 .attachment-preview { display: grid; gap: .6rem; }
+.attachment-preview > .loading-status { min-block-size: min(18rem, 45dvh); }
 .attachment-preview > p:not(.notice) { padding: .65rem 0; color: var(--muted); text-align: center; }
 .attachment-zoom { display: flex; align-items: center; margin-inline-end: auto; }
 .attachment-zoom button {

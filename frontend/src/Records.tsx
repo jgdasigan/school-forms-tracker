@@ -8,6 +8,7 @@ import { ApiError, api, apiBlob, download, downloadBlob, staffRoleLabels, usesCo
 import { FileDropzone, UploadFileCard, type FileUploadState } from './components/FileDropzone'
 import { FilePreview, FilePreviewModal } from './components/FilePreviewModal'
 import { LearnerMatchIndicator } from './components/LearnerMatchIndicator'
+import { LoadingStatus } from './components/LoadingStatus'
 import { Modal } from './components/Modal'
 import { Dropdown, SearchableDropdown } from './components/Pickers'
 import type { UploadProgressHandler } from './fileUpload'
@@ -195,7 +196,7 @@ function RemoteStatus({ busy, error, onRetry }: { busy: boolean; error?: string;
       <button className="rr-button rr-button--secondary" type="button" onClick={onRetry}>Retry</button>
     </div>
   )
-  return busy ? <p className="rr-loading" role="status">Loading…</p> : null
+  return busy ? <LoadingStatus>Loading…</LoadingStatus> : null
 }
 
 function Panel({ title, description, icon, children, hideHeading = false, headingAside, className }: {
@@ -506,11 +507,11 @@ function FormTemplatePreview({ form, title, id, className, thumbnailSize = formT
       </button>
     </header>
     <div className="rr-summary-thumbnail">
-      {template.data ? <div className="rr-summary-page" role="img" aria-label={`First page of the blank ${formCode} form`}>
-        <Suspense fallback={<p className="rr-help" role="status">Loading preview…</p>}>
+      {template.data ? <Suspense fallback={<LoadingStatus>Loading preview…</LoadingStatus>}>
+        <div className="rr-summary-page" role="img" aria-label={`First page of the blank ${formCode} form`}>
           <FormPdfPreview file={template.data} thumbnail={thumbnailSize} />
-        </Suspense>
-      </div> : form ? <RemoteStatus busy={template.busy} error={template.error ? 'Couldn’t load the form preview.' : undefined}
+        </div>
+      </Suspense> : form ? <RemoteStatus busy={template.busy} error={template.error ? 'Couldn’t load the form preview.' : undefined}
         onRetry={template.refresh} />
         : <p className="rr-help">Choose a form to see its preview.</p>}
     </div>
@@ -518,7 +519,7 @@ function FormTemplatePreview({ form, title, id, className, thumbnailSize = formT
     {expanded && template.data && <Modal title={`${formCode} template preview`}
       className="attachment-preview-modal" onClose={() => setExpanded(false)}>
       <div className="attachment-preview">
-        <Suspense fallback={<p role="status">Loading preview…</p>}><FormPdfPreview file={template.data} /></Suspense>
+        <Suspense fallback={<LoadingStatus>Loading preview…</LoadingStatus>}><FormPdfPreview file={template.data} /></Suspense>
       </div>
     </Modal>}
   </aside>
@@ -2357,8 +2358,8 @@ export function Records({ user, view, schoolYears, preferredYearId, preferredSec
     sectionStatus, onSection: setSectionId, refreshYears: schoolYears.refresh, refreshSections: sectionResponse.refresh,
     refreshRoster, refreshDetails }
   function sectionContent(rosterView: RosterView, term = 1) {
-    const loading = sectionLoading || (roster.busy && !roster.data)
-    const pending = <p className="rr-loading" role="status">{sectionLoading ? 'Loading sections…' : 'Loading learners…'}</p>
+    const loading = yearLoading || sectionLoading || (roster.busy && !roster.data)
+    const pending = <LoadingStatus>{yearLoading ? 'Loading school years…' : sectionLoading ? 'Loading sections…' : 'Loading learners…'}</LoadingStatus>
     const empty = !schoolYears.busy && !schoolYears.error && !sectionResponse.busy && !sectionResponse.error &&
       <Empty title={year ? 'No sections available' : 'No school years yet'}>
         {registrar ? 'Add a school year and its sections in School Year & Class Setup.' : 'Contact the administrator to check your section assignment.'}
@@ -2377,7 +2378,7 @@ export function Records({ user, view, schoolYears, preferredYearId, preferredSec
   }
   return (
     <div className={`rr-page rr-page--${pageLayout}`}>
-      {view !== 'forms' && yearStatus}
+      {view !== 'forms' && (view === 'setup' || !yearLoading) && yearStatus}
       {view === 'setup' ? (
         <SchoolSetup registrar={registrar} {...setupData} />
       ) : view === 'forms' ? (

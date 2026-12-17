@@ -2,6 +2,7 @@ import { lazy, Suspense, type ReactNode } from 'react'
 import { ArrowRight, ArrowUpRight, CalendarDays, ClipboardCheck, FileSpreadsheet, FileStack, FolderOpen, GraduationCap, School } from 'lucide-react'
 import { academicRecordLink } from './academicNavigation'
 import type { User } from './api'
+import { LoadingStatus } from './components/LoadingStatus'
 import { Dropdown } from './components/Pickers'
 import type { Year } from './Records'
 import { Requests } from './Requests'
@@ -54,7 +55,7 @@ export function Overview({ user, year, years, yearsLoading, onSelectYear }: {
     </nav>
     <div className="dashboard-panels">
       {adviser ? <AdviserClasses year={year} yearsLoading={yearsLoading} /> : <Requests dashboard />}
-      <Suspense fallback={<div className="panel empty-state" role="status"><p>Loading planner…</p></div>}>
+      <Suspense fallback={<LoadingStatus className="panel">Loading planner…</LoadingStatus>}>
         <PlannerPreview />
       </Suspense>
     </div>
@@ -67,7 +68,7 @@ function AdviserClasses({ year, yearsLoading }: { year?: Year; yearsLoading: boo
   if (classes.error) {
     content = <p className="notice error" role="alert">{classes.error} <button type="button" className="button text" onClick={classes.refresh}>Retry</button></p>
   } else if (yearsLoading || classes.busy) {
-    content = <div className="empty-state" role="status"><p>{yearsLoading ? 'Loading academic years…' : 'Loading class sections…'}</p></div>
+    content = <LoadingStatus>{yearsLoading ? 'Loading academic years…' : 'Loading class sections…'}</LoadingStatus>
   } else if (classes.data?.length) {
     content = <ul className="dashboard-list">
       {classes.data.map(section => <li key={section.id}>

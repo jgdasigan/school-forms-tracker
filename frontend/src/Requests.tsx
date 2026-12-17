@@ -4,6 +4,7 @@ import { api, apiBlob, ApiError, download } from './api'
 import type { DateRange } from './components/DateTimePickers'
 import { FilePreview, FilePreviewModal } from './components/FilePreviewModal'
 import { LearnerMatchIndicator } from './components/LearnerMatchIndicator'
+import { LoadingStatus } from './components/LoadingStatus'
 import { Modal } from './components/Modal'
 import { Dropdown } from './components/Pickers'
 import { sf10ReviewTarget } from './sf10Review'
@@ -117,12 +118,12 @@ export function ReleaseAudit({ revision = 0, requestDetailsOpen = false, onOpenT
           <input type="search" value={search} maxLength={160} placeholder="Reference, staff, or recipient"
             aria-label="Search release records" onChange={event => { setSearch(event.target.value); setPage(0) }} />
         </label>
-        <Suspense fallback={<span className="muted" role="status">Loading date filter…</span>}>
+        <Suspense fallback={<LoadingStatus className="loading-status--compact">Loading date filter…</LoadingStatus>}>
           <AuditDateRangePicker label="Release date range" value={range} onChange={value => { setRange(value); setPage(0) }} />
         </Suspense>
         {range && <button type="button" className="button text" onClick={() => { setRange(null); setPage(0) }}>Clear dates</button>}
       </div>}
-      {!current ? <div className="empty-state" role="status"><p>Loading release log…</p></div>
+      {!current ? <LoadingStatus>Loading release log…</LoadingStatus>
         : current.error ? <div className="notice error" role="alert">{current.error}
           <button type="button" className="button text" onClick={() => setAttempt(value => value + 1)}>Retry</button>
         </div>
@@ -150,7 +151,7 @@ export function ReleaseAudit({ revision = 0, requestDetailsOpen = false, onOpenT
             </tr>)}</tbody>
           </table>
         </div> : <div className="empty-state" role="status">
-          <ClipboardList size={26} aria-hidden="true" /><h3>{query || range ? 'No matching releases' : 'No SF10 releases yet'}</h3>
+          <ClipboardList size={26} aria-hidden="true" /><h3>{query || range ? 'No matching releases' : 'No releases yet'}</h3>
           <p>{query || range ? 'Try another search or date range.' : 'Release details appear here automatically when a request is marked Released.'}</p>
         </div>}
       {(page > 0 || (rows?.length ?? 0) > pageSize) && <div className="pagination">
@@ -183,7 +184,7 @@ function ReleaseAuditTimeline({ entry, onClose, onDeliveryPublished }: {
     headerContent={<TicketTimelineHeading ticket={entry.ticket} />}>
     {error ? <p className="notice error" role="alert">
       {error}{' '}<button className="button text" type="button" onClick={refresh}>Retry</button>
-    </p> : <p className="muted" role="status">Loading request details…</p>}
+    </p> : <LoadingStatus>Loading request details…</LoadingStatus>}
   </Modal>
 }
 
@@ -499,14 +500,12 @@ export function RequestStatusDialog({ onClose }: { onClose: () => void }) {
         </div>
         {error && <p className="notice error" role="alert">{error}</p>}
       </form>}
-      <div className="request-status-summary" role="status">
-        {busy ? 'Checking…' : details && <>
-          <span ref={statusHeading} className="request-status-heading" tabIndex={-1}>Current status</span>
-          {details.status === 'On Hold'
-            ? <StatusPill status={details.status} />
-            : <span className="sr-only">: {details.status}</span>}
-        </>}
-      </div>
+      {busy ? <LoadingStatus>Checking…</LoadingStatus> : details && <div className="request-status-summary" role="status">
+        <span ref={statusHeading} className="request-status-heading" tabIndex={-1}>Current status</span>
+        {details.status === 'On Hold'
+          ? <StatusPill status={details.status} />
+          : <span className="sr-only">: {details.status}</span>}
+      </div>}
       {details && <>
         <RequestTimeline status={details.status} />
         <section className="request-status-details">
@@ -846,7 +845,7 @@ function ReleaseRequestDialog({ item, description, onClose, onReleased, onDelive
     {released ? <>
       <section className="request-delivery">
         {/* <h3>Online download</h3> */}
-        {!deliveryResult ? <p role="status">Loading download details…</p>
+        {!deliveryResult ? <LoadingStatus>Loading download details…</LoadingStatus>
           : 'error' in deliveryResult ? <p className="notice error" role="alert">{deliveryResult.error}{' '}
             <button type="button" className="button text" onClick={() => {
               setDeliveryResult(undefined)
@@ -1013,7 +1012,7 @@ function Ticket({ item, onClose, onUpdate, onDeliveryPublished, layout = 'summar
       allowedStatuses={requestStatuses.filter(status => allowedStatuses.includes(status))}
       onSave={(status, description) => saveHistoryAction(historyAction, status, description)}
       onClose={() => setHistoryAction(undefined)} />}
-    {sf10Review && <Suspense fallback={<p className="muted" role="status">Opening grade review…</p>}>
+    {sf10Review && <Suspense fallback={<LoadingStatus>Opening grade review…</LoadingStatus>}>
       <Sf10ReviewDialog enrollmentId={sf10Review.enrollmentId} learnerName={item.full_name}
         requiredSchoolYear={sf10Review.requiredSchoolYear} openPdfPreview={openPdfPreview} onClose={() => {
           setSf10Review(undefined)
@@ -1059,7 +1058,8 @@ function Ticket({ item, onClose, onUpdate, onDeliveryPublished, layout = 'summar
     <section className="ticket-history-section" aria-label="Request timeline">
       {historyNotice}
       {history?.length ? <RequestHistoryTimeline history={history} status={item.status} source={item.source} onAction={setHistoryAction} />
-        : !historyError && <p className="muted" role="status">{history ? 'No status updates recorded.' : 'Loading request history…'}</p>}
+        : !historyError && (history ? <p className="muted" role="status">No status updates recorded.</p>
+          : <LoadingStatus>Loading request history…</LoadingStatus>)}
     </section>
     {feedback}
   </>
@@ -1181,7 +1181,7 @@ export function Requests({ dashboard = false, initialQuery = '' }: { dashboard?:
   }
 
   const filtered = Boolean(query || filter)
-  const queueFeedback = (loading && !rows.length) ? <div className="empty-state" role="status"><p>Loading requests…</p></div> : error ? (
+  const queueFeedback = (loading && !rows.length) ? <LoadingStatus>Loading requests…</LoadingStatus> : error ? (
     <div className="notice error" role="alert">{error} <button className="button text" onClick={() => setRevision(value => value + 1)}>Retry</button></div>
   ) : !rows.length ? (
     <div className="empty-state" role="status">

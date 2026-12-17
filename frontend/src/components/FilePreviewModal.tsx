@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'rea
 import { Download, Minus, Plus, Printer } from 'lucide-react'
 import { downloadBlob } from '../api'
 import { printAttachment } from '../lib/printAttachment'
+import { LoadingStatus } from './LoadingStatus'
 import { Modal } from './Modal'
 import './file-preview.css'
 
@@ -73,13 +74,13 @@ export function FilePreview({
       <div className="attachment-preview">
         {!visual ? <p>Preview isn’t available for this file type. Download the file to open it.</p>
           : loadError ? <p className="notice error" role="alert">{loadError}</p>
-          : !file ? <p role="status">Loading preview…</p>
+          : !file ? <LoadingStatus>Loading preview…</LoadingStatus>
           : file.url ? <div className="attachment-page-viewport" role="region" aria-label="Image preview" tabIndex={0}>
             <div className="attachment-page-surface" style={{ width: `${zoom}%` }}>
               <img src={file.url} alt={`Preview of ${name}`} />
             </div>
           </div>
-          : <Suspense fallback={<p role="status">Loading PDF viewer…</p>}><PdfPreview file={file.blob} zoom={zoom} /></Suspense>}
+          : <Suspense fallback={<LoadingStatus>Loading PDF viewer…</LoadingStatus>}><PdfPreview file={file.blob} zoom={zoom} /></Suspense>}
         {downloadError && <p className="notice error" role="alert">{downloadError}</p>}
         {printError && printError.blob === file?.blob && <p className="notice error" role="alert">{printError.message}</p>}
       </div>

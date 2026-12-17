@@ -176,7 +176,7 @@
 
 .planner-shell .planner-task-heading { display: flex; align-items: center; gap: .35rem; }
 .planner-shell .planner-task-heading svg { color: var(--planner-accent); }
-.planner-tasks:has(> .empty-state) { display: flex; flex-direction: column; }
+.planner-tasks:has(> :is(.empty-state, .loading-status)) { display: flex; flex-direction: column; }
 .planner-shell .planner-task-list { margin-top: .5rem; }
 .planner-shell .planner-task { display: flex; align-items: flex-start; gap: .5rem; padding: .59rem 0; border-top: 1px solid var(--planner-border); }
 .planner-shell .planner-task:first-child { border-top: 0; }

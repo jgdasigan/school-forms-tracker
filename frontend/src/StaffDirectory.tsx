@@ -2,6 +2,7 @@ import { useRef, useState } from 'react'
 import { CheckCircle2, CircleAlert, Ellipsis, Search } from 'lucide-react'
 import { Button, Menu, MenuItem, MenuTrigger, Popover } from 'react-aria-components'
 import { ApiError, api, type User } from './api'
+import { LoadingStatus } from './components/LoadingStatus'
 import { Modal } from './components/Modal'
 import { Dropdown } from './components/Pickers'
 import type { Year } from './Records'
@@ -90,7 +91,7 @@ export function StaffDirectory({ years, currentUserId }: { years: Year[]; curren
         <button type="button" className="rr-button rr-button--secondary" onClick={directory.refresh}>Retry</button>
       </div>}
       {!deleteTarget && noticeContent}
-      {!directory.data && directory.busy ? <p className="rr-loading" role="status">Loading staff…</p> : directory.data && (
+      {!directory.data && directory.busy ? <LoadingStatus>Loading staff…</LoadingStatus> : directory.data && (
         <div className="rr-table-scroll" tabIndex={0} role="region" aria-label="Staff assignments and invitations">
           <table className="rr-table rr-staff-table">
             <thead>

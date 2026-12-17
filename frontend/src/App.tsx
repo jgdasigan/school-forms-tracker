@@ -7,6 +7,7 @@ import schoolSeal from './assets/pnhs-seal.png'
 import smartMark from './assets/smart-mark.svg'
 import { AskSmart } from './components/AskSmart'
 import { EntryLayout } from './components/EntryLayout'
+import { LoadingStatus } from './components/LoadingStatus'
 import { ThemeToggle } from './components/ThemeToggle'
 import { Overview } from './Overview'
 import type { Year } from './Records'
@@ -181,7 +182,7 @@ function StaffDesk({ user, view: requestedView, query, onLogout }: {
           {schoolYears.error} <button type="button" className="button text" onClick={schoolYears.refresh}>Retry</button>
         </div>}
         <div className="workspace-view" key={view}>
-          <Suspense fallback={<div className="empty-state" role="status"><p>Loading workspace…</p></div>}>
+          <Suspense fallback={<LoadingStatus>Loading workspace…</LoadingStatus>}>
             {view === 'overview' && <Overview user={user} year={adviser ? adviserYear : activeYear} years={years}
               yearsLoading={schoolYears.busy && !schoolYears.data} onSelectYear={setAdviserYearId} />}
             {isRecordView(view) && <Records key={`${recordSelection?.yearId ?? ''}:${recordSelection?.sectionId ?? ''}`}
@@ -268,7 +269,7 @@ function SchoolApp() {
   }, [])
 
   if (!isStaffView(view)) return <Entry view={view} onLogin={setUser} initialError="" />
-  if (loading) return <div className="app-loading" role="status"><Brand /><p>Opening your workspace…</p></div>
+  if (loading) return <LoadingStatus className="app-loading"><Brand /><p>Opening your workspace…</p></LoadingStatus>
   if (!user) return <Entry view="login" onLogin={setUser} initialError={error} />
   return <StaffDesk user={user} view={view} query={query} onLogout={() => { setSession(null); setUser(null); setError(''); window.location.hash = '#/overview' }} />
 }
@@ -289,7 +290,7 @@ function CognitoSchoolApp() {
 export default function App() {
   if (!usesCognito) return <SchoolApp />
   return (
-    <Suspense fallback={<div className="app-loading" role="status"><Brand /><p>Opening school sign-in…</p></div>}>
+    <Suspense fallback={<LoadingStatus className="app-loading"><Brand /><p>Opening school sign-in…</p></LoadingStatus>}>
       <CognitoSchoolApp />
     </Suspense>
   )

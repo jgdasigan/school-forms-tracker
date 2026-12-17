@@ -3,6 +3,7 @@ import { BookOpen, Check, ClipboardList, Clock3, Pencil, Plus, X } from 'lucide-
 import { api } from './api'
 import { CalendarAttachment } from './CalendarAttachment'
 import { FileDropzone, type FileUploadState } from './components/FileDropzone'
+import { LoadingStatus } from './components/LoadingStatus'
 import { Modal } from './components/Modal'
 import type { UploadProgress } from './fileUpload'
 import type { TaskStatus } from './TaskBoard'
@@ -224,7 +225,7 @@ export function CalendarDetails({ title, subtitle, classDetails, description, pa
         {loadError && <div className="planner-error" role="alert">{loadError}
           <button type="button" className="planner-text-button" onClick={() => { setLoadError(''); setAttempt(current => current + 1) }}>Try again</button>
         </div>}
-        {!lesson && !loadError && <p className="planner-empty" role="status">Loading entry details…</p>}
+        {!lesson && !loadError && <LoadingStatus>Loading entry details…</LoadingStatus>}
         {lesson && <>
           <DetailsSection label="Tasks & assignments"  icon={<ClipboardList size={19} />}>
             {editing?.section !== 'assignments' && lesson.assignments.length > 0 &&

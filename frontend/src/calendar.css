@@ -55,6 +55,17 @@
   box-shadow: var(--popup-shadow);
 }
 .calendar-agenda[open] summary { border-color: var(--focus-border); background: var(--planner-wash); }
+.planner-week-content {
+  position: relative; isolation: isolate; display: flex; flex: 1;
+  min-inline-size: 0; min-block-size: 0;
+}
+.planner-week-content > .loading-status {
+  position: absolute; inset: 0; z-index: 3; min-block-size: 0; pointer-events: none;
+}
+.planner-week-content > .loading-status span {
+  padding: .5rem .85rem; border: 1px solid var(--planner-border); border-radius: var(--radius-pill);
+  background: var(--planner-paper); box-shadow: var(--shadow);
+}
 .calendar-workspace .planner-week-scroll {
   flex: 1;
   min-block-size: 0;
@@ -195,6 +206,11 @@
   overscroll-behavior: contain;
   overflow-wrap: anywhere;
   font-size: .81rem;
+}
+.calendar-details-body:has(> .loading-status) {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
 }
 .calendar-entry-dialog .calendar-details-body { padding: 0; overflow: visible; }
 .calendar-entry-actions,

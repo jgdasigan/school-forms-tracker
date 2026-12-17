@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { CalendarDays, Check, ChevronLeft, ChevronRight, Clock3, ListTodo, Plus, Repeat2 } from 'lucide-react'
+import { LoadingStatus } from './components/LoadingStatus'
 import { Modal } from './components/Modal'
 import { Dropdown, MultiDropdown } from './components/Pickers'
 import { DatePicker, TimePicker } from './components/DateTimePickers'
@@ -493,7 +494,7 @@ function ScheduleList({ today, revision, onClose, onAdd, onEdit }: {
       </>}>
       <div className="planner-schedule-list">
         {error && <LoadError error={error} retry={retry} />}
-        {loading && !data && <p role="status">Loading classes…</p>}
+        {loading && !data && <LoadingStatus>Loading classes…</LoadingStatus>}
         {!loading && !error && !data?.length && <div className="modal-empty empty-state">
           <CalendarDays size={23} aria-hidden="true" /><h3>No recurring classes yet</h3><p>Add a class to put it on your weekly calendar.</p>
         </div>}
@@ -622,7 +623,7 @@ export function Planner({ view = 'calendar' }: { view?: 'calendar' | 'tasks' }) 
       </div>
       {tasks.error && <LoadError error={tasks.error} retry={tasks.retry} />}
       {taskError && <p className="planner-error" role="alert">{taskError}</p>}
-      {tasks.loading && !tasks.data && <div className="empty-state" role="status"><p>Loading tasks…</p></div>}
+      {tasks.loading && !tasks.data && <LoadingStatus>Loading tasks…</LoadingStatus>}
       {tasks.data && <TaskList tasks={tasks.data} today={today} pending={tasks.loading ? -1 : pendingTask}
         activeTaskId={activeTask?.id} onOpen={openTask}
         onToggle={task => void changeTask(task, 'completion', { completed: !task.completed })} />}
@@ -647,7 +648,7 @@ export function Planner({ view = 'calendar' }: { view?: 'calendar' | 'tasks' }) 
           <section className="planner-panel planner-week" aria-label="Calendar week">
             <header className="planner-week-header">
               <div><h3>{shortDate(week[0])} – {shortDate(week[6])}, {week[6].slice(0, 4)}</h3>
-                <span role="status">{calendar.loading && !calendar.data ? 'Loading week…' : 'Weekly schedule'}</span>
+                <span>Weekly schedule</span>
               </div>
               <div className="planner-controls">
                 <div className="calendar-date-nav" role="group" aria-label="Week navigation">
@@ -669,8 +670,11 @@ export function Planner({ view = 'calendar' }: { view?: 'calendar' | 'tasks' }) 
               </div>
             </header>
             {calendar.error && <LoadError error={calendar.error} retry={calendar.retry} />}
-            <WeekCalendar week={week} clock={clock} selectedDay={displayedDay} occurrences={occurrences} activeKey={activeKey} direction={direction}
-              onSelect={changeDay} onOpen={openOccurrence} onAdd={day => showEditor({ kind: 'event', day })} />
+            <div className="planner-week-content">
+              <WeekCalendar week={week} clock={clock} selectedDay={displayedDay} occurrences={occurrences} activeKey={activeKey} direction={direction}
+                onSelect={changeDay} onOpen={openOccurrence} onAdd={day => showEditor({ kind: 'event', day })} />
+              {calendar.loading && !calendar.data && <LoadingStatus><span>Loading week…</span></LoadingStatus>}
+            </div>
           </section>
           {active?.kind === 'event' && <CalendarDetails key={occurrenceKey(active)} title={active.item.title}
             subtitle={`${detailDateFormat.format(asDate(active.day))} · ${occurrenceTime(active)}`}
@@ -695,7 +699,7 @@ export function Planner({ view = 'calendar' }: { view?: 'calendar' | 'tasks' }) 
       ) : <>
         {tasks.error && <LoadError error={tasks.error} retry={tasks.retry} />}
         {taskError && <p className="planner-error" role="alert">{taskError}</p>}
-        {tasks.loading && !tasks.data && <div className="empty-state" role="status"><p>Loading tasks…</p></div>}
+        {tasks.loading && !tasks.data && <LoadingStatus>Loading tasks…</LoadingStatus>}
         {tasks.data && <TaskBoard tasks={tasks.data} today={today} weekEnd={addDays(today, 6)} formatDate={shortDate}
           busy={tasks.loading || pendingTask !== null}
           onAdd={initialStatus => setEditor({ kind: 'task', day: today, initialStatus })}
@@ -807,7 +811,7 @@ export function PlannerPreview() {
         {(overview.error || loadingTasks || tasks.length > 0) && <div className="planner-preview-tasks">
           {tasks.length > 0 && <h3>Open tasks</h3>}
           {overview.error ? <LoadError error={overview.error} retry={overview.retry} /> : loadingTasks ? (
-            <p className="planner-preview-empty" role="status">Loading tasks…</p>
+            <LoadingStatus>Loading tasks…</LoadingStatus>
           ) : (
             <ul className="planner-agenda">
               {tasks.map(task => {
@@ -832,7 +836,7 @@ export function PlannerPreview() {
           <h3 className="sr-only" aria-live="polite">{displayedDay === today ? 'Today · ' : ''}{detailDateFormat.format(asDate(displayedDay))}</h3>
           {calendar.error && <LoadError error={calendar.error} retry={calendar.retry} />}
           {(calendar.loading && !calendar.latest) || loadingTasks ? (
-            <p className="planner-preview-empty planner-preview-no-schedule" role="status">Loading schedule…</p>
+            <LoadingStatus className="planner-preview-no-schedule">Loading schedule…</LoadingStatus>
           ) : agendaEntries.length ? (
             <ul className="planner-agenda">{agendaEntries.map(occurrence => <PlannerAgendaEntry key={occurrenceKey(occurrence)} occurrence={occurrence} onOpen={openEntry} />)}</ul>
           ) : !dayEntries.length && (calendar.latest || !calendar.error) && <>
