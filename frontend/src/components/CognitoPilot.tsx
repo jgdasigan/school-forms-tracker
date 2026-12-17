@@ -6,7 +6,6 @@ import {
   endCognitoSession, type RequiredAttribute,
 } from '../lib/cognito'
 import { EntryLayout } from './EntryLayout'
-import { LoadingStatus } from './LoadingStatus'
 
 type Status =
   | { phase: 'checking' }
@@ -120,14 +119,16 @@ export default function CognitoWorkspace({ children }: {
     }
   }
 
+  if (status.phase === 'checking') {
+    return <div className="app-loading" role="status"><p>Checking your sign-in…</p></div>
+  }
+
   if (status.phase === 'signed-in') return children(status.user, closeSession, cognitoApi)
 
   return (
     <EntryLayout>
       <section className="entry-form panel" aria-busy={busy}>
-        {status.phase === 'checking' ? (
-          <><h2>Sign in</h2><LoadingStatus>Checking your sign-in…</LoadingStatus></>
-        ) : status.phase !== 'blocked' ? (
+        {status.phase !== 'blocked' ? (
           <>
             <h2>{changingPassword ? 'Create a new password' : 'Sign in'}</h2>
             <p className="muted">{changingPassword

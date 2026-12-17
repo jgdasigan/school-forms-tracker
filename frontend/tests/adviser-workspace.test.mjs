@@ -16,7 +16,7 @@ after(() => vite.close())
 
 const { StaffNavigation, accessibleStaffView } = await vite.ssrLoadModule('/src/StaffNavigation.tsx')
 const { answerSmartQuestion } = await vite.ssrLoadModule('/src/askSmart.ts')
-const { filterStaffDirectory } = await vite.ssrLoadModule('/src/staffDirectory.ts')
+const { filterStaffDirectory } = await vite.ssrLoadModule('/src/staffDirectoryData.ts')
 const { academicRecordLink, academicRecordSelection } = await vite.ssrLoadModule('/src/academicNavigation.ts')
 const { Overview } = await vite.ssrLoadModule('/src/Overview.tsx')
 const { ReleaseAudit, Requests } = await vite.ssrLoadModule('/src/Requests.tsx')
