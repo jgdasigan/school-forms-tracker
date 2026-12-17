@@ -3,6 +3,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from botocore.exceptions import ClientError
 from lambda_handler import handler
 
 
@@ -68,6 +69,9 @@ class InMemoryRecordsTable:
 
 
 class LambdaWorkspaceTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch("app.aws_workspace.records_table", return_value=InMemoryRecordsTable()))
+
     def test_public_health(self):
         response = invoke("/api/health")
         self.assertEqual(response["statusCode"], 200)
@@ -100,6 +104,15 @@ class LambdaWorkspaceTests(unittest.TestCase):
         request = {"method": "POST", "body": {"filename": "template.pdf", "purpose": "template", "size": 20}}
         self.assertEqual(invoke("/api/transfers", **request)["statusCode"], 401)
         self.assertEqual(invoke("/api/transfers", "access", groups="[adviser]", **request)["statusCode"], 403)
+
+    @patch("app.aws_transfers.file_store")
+    def test_transfer_capacity_failure_returns_a_retryable_response(self, file_store):
+        file_store.side_effect = ClientError({"Error": {"Code": "SlowDown"}}, "PutObject")
+        response = invoke("/api/transfers", "access", groups="[adviser]", method="POST",
+                          body={"filename": "grades.xlsx", "purpose": "spreadsheet", "size": 20})
+        self.assertEqual(response["statusCode"], 503)
+        self.assertEqual(response["headers"]["retry-after"], "2")
+        self.assertIn("try again", json.loads(response["body"])["detail"])
 
     @patch("app.aws_workspace.cognito_client")
     def test_profile_uses_cognito_attributes_and_verified_staff_group(self, client_factory):

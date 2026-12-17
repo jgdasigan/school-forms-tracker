@@ -49,6 +49,7 @@ def table(monkeypatch):
         )
         monkeypatch.setattr(aws_planner, "records_table", lambda: records)
         monkeypatch.setattr(aws_transfers, "records_table", lambda: records)
+        monkeypatch.setattr("app.aws_workspace.records_table", lambda: records)
         yield records
 
 

@@ -89,7 +89,13 @@ class Snapshot:
             return
         table = Table(name, self.metadata, autoload_with=self.connection)
         # Never read credentials or staff sessions from the source database.
-        statement = select(table.c.id, table.c.email, table.c.role) if name == "users" else select(table)
+        if name == "users":
+            fields = [table.c.id, table.c.email, table.c.role]
+            if "is_deleted" in table.c:
+                fields.append(table.c.is_deleted)
+            statement = select(*fields)
+        else:
+            statement = select(table)
         for row in self.connection.execute(statement).mappings():
             self.migration.source_counts[name] += 1
             yield dict(row)
@@ -104,6 +110,9 @@ def build_migration(connection, directory: dict[str, tuple[str, str]]) -> Migrat
         if local_id is None:
             return None
         user = users.get(local_id)
+        if user and user.get("is_deleted"):
+            # Keep historical owners and audit identities distinct without provisioning a sign-in.
+            return f"deleted-local-staff:{local_id}"
         match = directory.get(user["email"].casefold()) if user else None
         if match is None or match[1] != user["role"]:
             raise MigrationConflict("A referenced staff account has no enabled Cognito user in the matching group.")

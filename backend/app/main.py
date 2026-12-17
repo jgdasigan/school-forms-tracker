@@ -13,6 +13,7 @@ from .http_responses import health, protect_record_responses, validation_error
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     Base.metadata.create_all(engine)
+    ensure_columns(engine, auth.User.__table__, ("has_signed_in", "is_deleted"))
     academic.upgrade_monthly_attendance_constraints(engine)
     planner.ensure_task_board_columns(engine)
     planner.ensure_schedule_columns(engine)

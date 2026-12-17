@@ -88,6 +88,53 @@ def test_adviser_creation_can_assign_an_unassigned_section(client):
     assert client.get("sections", headers=registrar).json()[0]["adviser_id"] == account["id"]
 
 
+def test_local_staff_invitation_stays_active_after_first_sign_in_and_logout(client):
+    registrar = signed_in(client, REGISTRAR)
+    year = post(client, "years", registrar, name="2026-2027", active=True)
+    section = post(client, "sections", registrar, year_id=year["id"], name="Demo", grade_level=7)
+    invitation = post(client, "staff/invitations", registrar,
+        first_name="Test", last_name="Adviser", email=ADVISER, role="adviser", section_id=section["id"],
+    )
+    assert invitation["invitation_sent"] is False
+    directory = client.get("staff/directory", headers=registrar).json()
+    person = next(person for person in directory if person["email"] == ADVISER)
+    assert person["name"] == "Test Adviser" and person["status"] == "pending" and not person["can_resend"]
+    assert person["sections"] == [{key: section[key] for key in ("id", "year_id", "name", "grade_level")}]
+
+    login = client.post("auth/login", json={"email": ADVISER, "password": invitation["local_password"]})
+    assert login.status_code == 200
+    adviser = {"Authorization": f"Bearer {login.json()['token']}"}
+    assert client.get("staff/directory", headers=adviser).status_code == 403
+    assert client.post("auth/logout", headers=adviser).status_code == 204
+    directory = client.get("staff/directory", headers=registrar).json()
+    assert next(person for person in directory if person["email"] == ADVISER)["status"] == "active"
+
+
+def test_delete_staff_removes_access_without_losing_records_or_audit_identity(client):
+    registrar = signed_in(client, REGISTRAR)
+    year = post(client, "years", registrar, name="2026-2027", active=True)
+    section = post(client, "sections", registrar, year_id=year["id"], name="Demo", grade_level=7)
+    account = post(client, "staff", registrar, name="Test Adviser", email=ADVISER, password=PASSWORD,
+                   role="adviser", section_id=section["id"])
+    adviser = signed_in(client, ADVISER)
+    admin_id = client.get("auth/me", headers=registrar).json()["id"]
+    assert client.delete(f"staff/{admin_id}", headers=registrar).status_code == 409
+    assert client.delete(f"staff/{account['id']}", headers=adviser).status_code == 403
+    assert client.delete(f"staff/{account['id']}").status_code == 401
+    assert client.delete(f"staff/{account['id']}", headers=registrar).status_code == 204
+    assert client.get("auth/me", headers=adviser).status_code == 401
+    assert client.post("auth/login", json={"email": ADVISER, "password": PASSWORD}).status_code == 401
+    assert client.get("sections", headers=registrar).json()[0]["adviser_id"] is None
+    assert account["id"] not in {person["id"] for person in client.get("staff/directory", headers=registrar).json()}
+    with Session(main.engine) as db:
+        assert db.get(auth.User, account["id"]).name == "Test Adviser"
+
+    replacement = post(client, "staff", registrar, name="New Adviser", email=ADVISER, password=PASSWORD, role="adviser")
+    assert replacement["id"] != account["id"]
+    assert client.get("auth/me", headers=signed_in(client, ADVISER)).json()["id"] == replacement["id"]
+    assert client.get("auth/me", headers=adviser).status_code == 401
+
+
 def test_authenticated_workflow_from_masterlist_to_sf10_release(client, monkeypatch):
     registrar = signed_in(client, REGISTRAR)
     adviser_id = post(

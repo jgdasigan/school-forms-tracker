@@ -53,13 +53,14 @@ For SF10-JHS, run `.venv/bin/python backend/tools/build_sf10_template.py /path/t
 
 ## HTTP API
 
-All routes require an active staff bearer token. Responses do not expose stored template files or mappings.
+All routes require an active staff bearer token. Responses do not expose stored field mappings.
 
 - `GET /api/forms/templates` — Any authorized staff member. A built-in template reports `configured: true`, its page count, and `updated_at: null`. Uploaded templates report their upload timestamp. Unconfigured forms have `configured: false` and a null page count.
+- `GET /api/forms/templates/{form_type}/preview` — Any authorized staff member. Returns the blank PDF for preview, download, or printing.
 - `POST /api/forms/templates/{form_type}` — Administrator only; `form_type` is `sf9` or `sf10`. Send `multipart/form-data` with file part `template` and a JSON string part `mapping`. Returns the saved form’s status object.
 - `GET /api/forms/sf9/{enrollment_id}` — Administrator or assigned adviser. Returns the current enrollment’s SF9.
-- `GET /api/forms/sf10/{lrn}` — Administrator only. Supply a 12-digit LRN; the form uses locked history only.
-- `GET /api/forms/{form_type}/sections/{section_id}` — Returns one merged PDF with the complete template repeated for each learner in name order. SF9 is available to administrators and assigned advisers; SF10-JHS is administrator-only. If any learner has no locked academic history, the SF10-JHS batch is rejected so it cannot silently omit a learner.
+- `GET /api/forms/sf10/{lrn}` — Supply a 12-digit LRN. Administrators receive all locked history. Advisers receive only locked history from sections assigned to them; the PDF may not cover all years.
+- `GET /api/forms/{form_type}/sections/{section_id}` — Administrator or assigned adviser. Returns one merged PDF with the template repeated for each learner in name order. If any learner has no locked history visible to the caller, the SF10-JHS batch is rejected so it cannot silently omit a learner.
 
 Downloads are PDF attachments with `Cache-Control: no-store`; filenames do not include learner names or LRNs. Disable access logging or redact the SF10-JHS learner URL at the API server, proxies, and observability tools because its path contains an LRN.
 

@@ -100,10 +100,10 @@ resource "aws_s3_bucket_lifecycle_configuration" "files" {
 
 resource "aws_dynamodb_table" "records" {
   name           = "${var.name}-records"
-  billing_mode   = "PROVISIONED"
+  billing_mode   = var.dynamodb_billing_mode
   table_class    = "STANDARD"
-  read_capacity  = var.dynamodb_read_capacity
-  write_capacity = var.dynamodb_write_capacity
+  read_capacity  = var.dynamodb_billing_mode == "PROVISIONED" ? var.dynamodb_read_capacity : null
+  write_capacity = var.dynamodb_billing_mode == "PROVISIONED" ? var.dynamodb_write_capacity : null
   hash_key       = "pk"
   range_key      = "sk"
 
@@ -166,8 +166,13 @@ resource "aws_iam_role_policy" "runtime" {
         Resource = [for prefix in ["downloads", "files", "uploads"] : "${aws_s3_bucket.files.arn}/${prefix}/*"]
       },
       ], var.cognito == null ? [] : [{
-        Effect   = "Allow"
-        Action   = ["cognito-idp:ListUsersInGroup"]
+        Effect = "Allow"
+        Action = [
+          "cognito-idp:ListUsersInGroup",
+          "cognito-idp:AdminCreateUser",
+          "cognito-idp:AdminAddUserToGroup",
+          "cognito-idp:AdminDeleteUser",
+        ]
         Resource = "arn:${data.aws_partition.current.partition}:cognito-idp:${split("_", var.cognito.user_pool_id)[0]}:${data.aws_caller_identity.current.account_id}:userpool/${var.cognito.user_pool_id}"
     }])
   })
@@ -182,7 +187,8 @@ resource "aws_lambda_function" "api" {
   filename         = local.lambda_zip
   source_code_hash = fileexists(local.lambda_zip) ? filebase64sha256(local.lambda_zip) : null
   memory_size      = 512
-  timeout          = 15
+  # Leave room for workbook parsing and DynamoDB retries within the HTTP API timeout.
+  timeout = 28
 
   environment {
     variables = merge(
@@ -216,10 +222,11 @@ resource "aws_apigatewayv2_api" "api" {
     for_each = length(var.frontend_origins) == 0 ? [] : [sort(tolist(var.frontend_origins))]
 
     content {
-      allow_origins = cors_configuration.value
-      allow_methods = var.cognito == null ? ["GET"] : ["GET", "POST", "PUT", "PATCH", "DELETE"]
-      allow_headers = var.cognito == null ? ["Authorization"] : ["Authorization", "Content-Type"]
-      max_age       = 300
+      allow_origins  = cors_configuration.value
+      allow_methods  = var.cognito == null ? ["GET"] : ["GET", "POST", "PUT", "PATCH", "DELETE"]
+      allow_headers  = var.cognito == null ? ["Authorization"] : ["Authorization", "Content-Type"]
+      expose_headers = ["Retry-After"]
+      max_age        = 300
     }
   }
 }
@@ -232,6 +239,19 @@ resource "aws_apigatewayv2_stage" "default" {
   default_route_settings {
     throttling_rate_limit  = 2
     throttling_burst_limit = 5
+  }
+
+  dynamic "route_settings" {
+    for_each = {
+      for key, route in aws_apigatewayv2_route.workspace : key => route.route_key
+      if local.workspace_routes[key] == "JWT"
+    }
+
+    content {
+      route_key              = route_settings.value
+      throttling_rate_limit  = var.staff_route_throttle.rate
+      throttling_burst_limit = var.staff_route_throttle.burst
+    }
   }
 }
 

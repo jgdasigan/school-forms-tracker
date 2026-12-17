@@ -46,10 +46,12 @@ If `UpdateFunctionCode` reports `Signature expired`, check that your system cloc
 ## 2. Connect your manually created services
 
 - **Amplify:** Add the site's exact HTTPS origin to `frontend_origins` in `terraform.tfvars`, without a trailing slash. This enables API and S3 CORS for that origin.
-- **Cognito:** Use a public app client with no client secret and enable `ALLOW_USER_SRP_AUTH` and `ALLOW_REFRESH_TOKEN_AUTH`. Use a pool that allows email sign-in, and keep self-registration disabled. No hosted login domain, callback URL, or sign-out URL is needed.
-- **Staff roles:** In the pool's **Groups** page, use `admin` for SMART administrators (registrars) and `adviser` for advisers. In **Users → Create user**, enter the staff member's email and first and last names and send their temporary password by email. Add each user to the appropriate group. Users in neither group cannot open the workspace. Changes to group membership are reflected when Cognito issues a new access token; sign out and back in to apply them immediately.
+- **Cognito:** Use a public app client with no client secret and enable `ALLOW_USER_SRP_AUTH` and `ALLOW_REFRESH_TOKEN_AUTH`. Allow email sign-in with a password, and keep passwordless sign-in and self-registration disabled so Cognito generates temporary passwords. No hosted login domain, callback URL, or sign-out URL is needed.
+- **Staff roles:** Create the `admin` and `adviser` groups. Bootstrap the first SMART administrator (registrar) in **Users → Create user** and add them to `admin`. Users in neither group cannot open the workspace. Changes to group membership take effect when Cognito issues a new access token; sign out and back in to apply them immediately.
+- **Invitation email:** Configure email delivery in the pool and make sure any custom invitation template includes both `{username}` and `{####}`. Add the Amplify sign-in URL to the template so recipients know where to use the temporary password. Cognito generates the password and controls its expiry. After bootstrapping, admins invite staff from **School Data Management** and can resend pending invitations in **Grade Level Advisers**, which generates a fresh temporary password and restarts its validity period. SMART shows invited users as pending until they complete the first-login password change; existing confirmed accounts show as active.
+- **Account deletion:** In **Grade Level Advisers**, an administrator can delete another staff account. SMART revokes access and clears section assignments before deleting the Cognito identity, so an existing API access token cannot be reused. Student records and audit history are retained. If the Cognito step fails, retry from the directory; the account remains blocked in SMART.
 
-Set the pool ID and app client ID in the `cognito` object in `terraform.tfvars`. Leave `authorization_scope` unset for this flow: Cognito issues `aws.cognito.signin.user.admin` on access tokens from direct sign-in. Despite its name, this scope does not grant a SMART or AWS administrator role. Cognito is the staff directory; create accounts and set group membership in the Cognito console, then manage advisers' section assignments in SMART.
+Set the pool ID and app client ID in the `cognito` object in `terraform.tfvars`. Leave `authorization_scope` unset for this flow: Cognito issues `aws.cognito.signin.user.admin` on access tokens from direct sign-in. Despite its name, this scope does not grant a SMART or AWS administrator role.
 
 In the Amplify production environment, set these public build variables. Redeploy the frontend after the backend cutover checks pass:
 
@@ -57,7 +59,7 @@ In the Amplify production environment, set these public build variables. Redeplo
 - `VITE_COGNITO_USER_POOL_ID`: the Cognito user pool ID. An existing `VITE_COGNITO_ISSUER` setting still works as a fallback.
 - `VITE_COGNITO_CLIENT_ID`: the public Cognito app client ID.
 
-Do not upload `backend/.env` to Amplify. On the SMART page, enter the Cognito user's email and temporary password. SMART prompts for a new password if Cognito requires one, then opens the workspace with the user's staff role. Use **School Data Management** to verify that a registrar can create and activate a school year and an adviser can view it. To use the existing local SQL-backed sign-in, leave the Cognito variables unset in local development.
+Do not upload `backend/.env` to Amplify. On the SMART page, enter the Cognito user's email and temporary password. SMART prompts for a new password if Cognito requires one, then opens the workspace with the user's staff role. In staging, invite an adviser with an assigned section, verify receipt and resend, then complete a first sign-in and check that the directory shows the account as active. To use the existing local SQL-backed sign-in, leave the Cognito variables unset in local development. Local staff creation generates a password for testing and does not send email.
 
 If sign-in doesn't open the dashboard, check the deployed API first. Visiting `/api/auth/me` without credentials should return `401`; a `404` means the workspace route hasn't been deployed. A `403` after sign-in usually means the user needs a SMART group assignment.
 
@@ -70,9 +72,27 @@ SF10 status emails are deferred. The public request, status, and PDF workflows d
 
 The table starts at **5 RCU / 5 WCU**, with no autoscaling. Check account-wide usage in the chosen region; the free provisioned capacity allowance is shared with other tables and indexes. API throttling and seven-day Lambda log retention help limit usage but are not billing caps. S3, API Gateway, CloudWatch, or other usage can cost money outside your allowances or credits.
 
+Whole-class workbook imports write many grades and attendance entries at once. If DynamoDB shows throttling during imports, set `dynamodb_billing_mode = "PAY_PER_REQUEST"` in `terraform.tfvars` to use on-demand capacity. On-demand DynamoDB charges per request and does not use the free provisioned capacity allowance.
+
+The masterlist follow-up import bundles worksheet entries by learner to reduce DynamoDB writes. Existing individual records remain readable without a migration. After a bundled import has been saved, use a backend that supports bundled records if you need to roll back a release; earlier packages only read individual records.
+
+### Roster lookup rollout
+
+Deploy the updated Lambda, then backfill existing roster rows. New enrollments, learner name changes, and enrollment status changes update the DynamoDB roster summary in the same commit as the source record. A backfilled roster page reads summaries directly instead of loading each enrollment and profile. Older rows still work and use the original reads until backfilled.
+
+Run from the repository root with `backend/requirements-lambda.txt` installed and your AWS profile selected:
+
+```powershell
+python infra/aws/backfill_rosters.py --region '<stack-region>' --table '<records_table_name>'
+```
+
+The command reports counts without writing. Add `--section <id>` to verify one section first, and add `--apply` to populate missing summaries. Rerun after interruption or after a SQLite migration. If another academic write conflicts, completed sections stay committed; rerun to finish. Use the summary-aware Lambda for subsequent academic writes so stored summaries stay current.
+
+Authenticated workspace routes default to **20 requests/sec, burst 40 per route**, configurable via `staff_route_throttle`. Public routes retain **2 requests/sec, burst 5**. After deployment, check the browser's roster request count and median/p95 latency, API Gateway `4xx` and `IntegrationLatency`, Lambda `Duration` and cold-start `Init Duration` in logs, and DynamoDB `ReadThrottleEvents` / `WriteThrottleEvents`. A higher API Gateway limit does not increase DynamoDB capacity.
+
 ## Migrate an existing SQLite database
 
-Skip this step if you have no local records to carry over. Back up `backend/rapid.db` using a SQLite backup tool or stop local writes before taking the copy. Create the corresponding Cognito users first, using their original email addresses and equivalent staff groups.
+Skip this step if you have no local records to carry over. Back up `backend/rapid.db` using a SQLite backup tool or stop local writes before taking the copy. Create the corresponding Cognito users for non-deleted accounts first, using their original email addresses and equivalent staff groups.
 
 Run from the repository root with `backend/requirements-aws-dev.txt` installed and your AWS profile selected:
 
@@ -90,7 +110,7 @@ To measure API route coverage, install `backend/requirements-aws-dev.txt` into a
 python infra/aws/check_production_parity.py
 ```
 
-The check exits with a nonzero status while a route is missing. Before applying the production plan, run `python infra/aws/check_production_parity.py --plan infra/aws/production.tfplan` against the plan you intend to deploy. This also checks the API Gateway routes, access-token scopes, and public routes. If the local API changes, regenerate the explicit Gateway routes with `python infra/aws/check_production_parity.py --write-route-manifest` and review `gateway_routes.json`. The in-app Cognito sign-in and sign-out replace the SQL session endpoints, and the Cognito console replaces local staff account creation. Matching route names alone doesn't prove feature parity.
+The check exits with a nonzero status while a route is missing. Before applying the production plan, run `python infra/aws/check_production_parity.py --plan infra/aws/production.tfplan` against the plan you intend to deploy. This also checks the API Gateway routes, access-token scopes, and public routes. If the local API changes, regenerate the explicit Gateway routes with `python infra/aws/check_production_parity.py --write-route-manifest` and review `gateway_routes.json`. Cognito replaces SQL sessions and the legacy manual-password staff endpoint in AWS. Matching route names alone doesn't prove feature parity.
 
 Before switching production to the complete migration, verify both an administrator and an adviser can use the same permitted features as in the local app. Cover staff and section assignment, learner records and promotions, bulk imports and grade locking, DepEd templates and PDF output, public SF10 intake/status/download, registrar releases and audit, and planner/calendar/task actions including 10 MiB attachments. Use synthetic data for this verification and test that users cannot access another adviser's unassigned records or planner attachments. Time representative large imports on provisioned DynamoDB in staging; mocked tests do not model throughput or Lambda and API Gateway timeouts.
 

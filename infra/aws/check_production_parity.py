@@ -13,6 +13,7 @@ COGNITO_REPLACEMENTS = frozenset({
 })
 AWS_PROTECTED_ROUTES = frozenset({
     ("GET", "/api/health/authenticated"),
+    ("POST", "/api/staff/invitations/{id1}/resend"),
     ("POST", "/api/transfers"),
 })
 ROUTE_MANIFEST = Path(__file__).with_name("gateway_routes.json")
@@ -108,7 +109,9 @@ def main():
 
     from lambda_handler import workspace
 
-    required = (api_routes(schema) - COGNITO_REPLACEMENTS) | AWS_PROTECTED_ROUTES
+    required = (api_routes(schema) - COGNITO_REPLACEMENTS) | {
+        route_signature(method, path) for method, path in AWS_PROTECTED_ROUTES
+    }
     missing = required - api_routes(workspace.openapi())
     report_routes("Required routes missing from Lambda", missing)
     if args.plan:

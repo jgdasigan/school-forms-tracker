@@ -92,11 +92,28 @@ run "workspace_with_existing_cognito_and_no_custom_scope" {
   assert {
     condition = (
       aws_apigatewayv2_route.workspace["GET /api/staff"].authorization_type == "JWT" &&
+      aws_apigatewayv2_route.workspace["GET /api/staff/directory"].authorization_type == "JWT" &&
+      aws_apigatewayv2_route.workspace["POST /api/staff/invitations"].authorization_type == "JWT" &&
+      aws_apigatewayv2_route.workspace["POST /api/staff/invitations/{id1}/resend"].authorization_type == "JWT" &&
+      aws_apigatewayv2_route.workspace["DELETE /api/staff/{id1}"].authorization_type == "JWT" &&
       aws_apigatewayv2_route.workspace["POST /api/transfers"].authorization_type == "JWT" &&
       !contains(keys(aws_apigatewayv2_route.workspace), "POST /api/staff") &&
       length(aws_lambda_permission.workspace) == 1
     )
-    error_message = "Staff and upload routes must require Cognito, and account creation must stay in the Cognito console."
+    error_message = "Staff invitations, directory, and uploads must require Cognito; local password-based account creation must not be exposed."
+  }
+}
+
+run "workspace_can_use_on_demand_records_capacity" {
+  command = plan
+
+  variables {
+    dynamodb_billing_mode = "PAY_PER_REQUEST"
+  }
+
+  assert {
+    condition     = aws_dynamodb_table.records.billing_mode == "PAY_PER_REQUEST"
+    error_message = "Bursty import workloads must be able to use DynamoDB on-demand capacity."
   }
 }
 
@@ -126,8 +143,23 @@ run "pilot_with_manual_cognito_and_amplify" {
       toset(one(aws_apigatewayv2_api.api.cors_configuration).allow_origins) == var.frontend_origins &&
       toset(one(aws_apigatewayv2_api.api.cors_configuration).allow_methods) == toset(["GET", "POST", "PUT", "PATCH", "DELETE"]) &&
       contains(one(aws_apigatewayv2_api.api.cors_configuration).allow_headers, "Content-Type") &&
+      contains(one(aws_apigatewayv2_api.api.cors_configuration).expose_headers, "Retry-After") &&
       toset(one(aws_s3_bucket_cors_configuration.files[0].cors_rule).allowed_origins) == var.frontend_origins
     )
     error_message = "The API and bucket CORS allowlists must match the Amplify origin."
+  }
+
+  assert {
+    condition = (
+      one(aws_apigatewayv2_stage.default.default_route_settings).throttling_rate_limit == 2 &&
+      one(aws_apigatewayv2_stage.default.default_route_settings).throttling_burst_limit == 5 &&
+      toset([for settings in aws_apigatewayv2_stage.default.route_settings : settings.route_key]) ==
+      toset([for key, route in aws_apigatewayv2_route.workspace : key if route.authorization_type == "JWT"]) &&
+      alltrue([
+        for settings in aws_apigatewayv2_stage.default.route_settings :
+        settings.throttling_rate_limit == 20 && settings.throttling_burst_limit == 40
+      ])
+    )
+    error_message = "Only Cognito-protected workspace routes should receive higher request and burst limits."
   }
 }

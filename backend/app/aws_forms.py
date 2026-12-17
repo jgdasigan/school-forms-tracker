@@ -7,7 +7,7 @@ from . import aws_staff
 from .aws_academic import Store
 from .aws_files import file_store
 from .aws_transfers import read_staff_upload
-from .aws_workspace import Registrar, Staff, registrar_identity, records_table
+from .aws_workspace import Registrar, Staff, StaffIdentity, records_table
 from .form_documents import (
     FORM_LABELS, MAX_OUTPUT_PAGES, MAX_RECORDS, MAX_TEMPLATE_BYTES, PDF_ERRORS,
     BuiltInTemplate, CustomTemplate, FieldRenderError, FormType, FormUploadBudgetRoute, LearnerReference,
@@ -77,9 +77,13 @@ def section_signatories(store: Store):
     return resolve
 
 
-def sf10_bytes(store: Store, lrn: str, *, review_year: str | None = None) -> bytes:
-    history = store.student_history(lrn)
+def sf10_bytes(
+    store: Store, lrn: str, *, review_year: str | None = None, staff: StaffIdentity | None = None,
+) -> bytes:
+    history = store.student_history(lrn, staff=staff)
     if not history:
+        if staff is not None and staff.role == "adviser":
+            raise HTTPException(404, "No locked academic history is available in your assigned sections.")
         candidates = [entry for entry in store.enrollments_for_lrn(lrn) if not entry["locked"]]
         preferred = None
         if review_year and (start := review_year.split("-", 1)[0]).isdigit():
@@ -109,9 +113,7 @@ def template_status(_staff: Staff):
 
 
 @router.get("/templates/{form_type}/preview")
-def preview_template(form_type: FormType, staff: Staff):
-    if form_type == "sf10":
-        registrar_identity(staff)
+def preview_template(form_type: FormType, _staff: Staff):
     files = file_store()
     if item := template_data(form_type):
         return {"url": files.download_url(item["pdf_key"], f"{form_type}.pdf", inline=True)}
@@ -154,14 +156,12 @@ def download_sf9(enrollment_id: RecordId, staff: Staff, store: Store):
 
 
 @router.get("/sf10/{lrn}")
-def download_sf10(lrn: LearnerReference, _staff: Registrar, store: Store):
-    return temporary_pdf(sf10_bytes(store, lrn), "SMART-SF10-JHS.pdf")
+def download_sf10(lrn: LearnerReference, staff: Staff, store: Store):
+    return temporary_pdf(sf10_bytes(store, lrn, staff=staff), "SMART-SF10-JHS.pdf")
 
 
 @router.get("/{form_type}/sections/{section_id}")
 def download_section(form_type: FormType, section_id: RecordId, staff: Staff, store: Store):
-    if form_type == "sf10":
-        registrar_identity(staff)
     section = store.section_for(staff, section_id)
     template = get_template(form_type)
     rows = store.class_records(section_id)
@@ -176,9 +176,11 @@ def download_section(form_type: FormType, section_id: RecordId, staff: Staff, st
             detail = store.enrollment_detail(enrollment, student=student, section=section)
             records.append(sf9_record_view(detail, signatories(detail)))
     else:
-        histories = [store.student_history(enrollment["lrn"]) for enrollment, _ in rows]
+        histories = [store.student_history(enrollment["lrn"], staff=staff) for enrollment, _ in rows]
         missing = sum(not history for history in histories)
         if missing:
+            if staff.role == "adviser":
+                raise HTTPException(409, f"{missing} section learner(s) have no locked history in your assigned sections. Ask a registrar to review their records.")
             raise HTTPException(409, f"{missing} section learner(s) have no locked academic history. Lock their records before downloading the batch.")
         records = [history_record_view(history, template, signatories) for history in histories]
     return temporary_pdf(render_document(template, records, form_type), f"SMART-{FORM_LABELS[form_type]}-section-{section_id}.pdf")

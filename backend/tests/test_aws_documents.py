@@ -11,8 +11,10 @@ from reportlab.pdfgen.canvas import Canvas
 boto3 = pytest.importorskip("boto3")
 moto = pytest.importorskip("moto")
 
+from botocore.stub import Stubber
+
 from app import aws_staff, aws_workspace
-from app.aws_academic_storage import AcademicStore
+from app.aws_academic_storage import CONTROL, AcademicStore, roster_key
 from app.aws_files import file_store
 from app.aws_release_storage import request_key
 from app.aws_workspace import StaffProfile
@@ -90,6 +92,108 @@ def create_record(client):
     return section.json()["id"], enrollment.json()["id"]
 
 
+@pytest.mark.parametrize("delivery_fails", [False, True])
+def test_staff_invitation_provisions_role_and_section_before_email(application, monkeypatch, delivery_fails):
+    client, _ = application
+    pool_id = "us-east-1_pool"
+    monkeypatch.setenv("SMART_COGNITO_POOL_ID", pool_id)
+    year = client.post("years", headers=ADMIN, json={"name": "2026-2027", "active": True}).json()
+    section = client.post("sections", headers=ADMIN, json={
+        "year_id": year["id"], "name": "Sampaguita", "grade_level": 10,
+    }).json()
+    subject = "staff-subject"
+    canonical_username = "cognito-username"
+    email = "maria@example.com"
+    account = {"UserPoolId": pool_id, "Username": canonical_username}
+    attributes = [
+        {"Name": "email", "Value": email},
+        {"Name": "email_verified", "Value": "true"},
+        {"Name": "given_name", "Value": "Maria"},
+        {"Name": "family_name", "Value": "Santos"},
+    ]
+    user = {
+        "Username": canonical_username, "Attributes": [*attributes, {"Name": "sub", "Value": subject}],
+        "Enabled": True, "UserStatus": "FORCE_CHANGE_PASSWORD",
+    }
+    cognito = boto3.client("cognito-idp")
+    monkeypatch.setattr(aws_staff, "cognito_client", lambda: cognito)
+    payload = {"first_name": " Maria ", "last_name": "Santos", "email": email, "role": "adviser", "section_id": section["id"]}
+    with Stubber(cognito) as stub:
+        stub.add_response("admin_create_user", {"User": user}, {
+            "UserPoolId": pool_id, "Username": email, "MessageAction": "SUPPRESS", "UserAttributes": attributes,
+        })
+        stub.add_response("admin_add_user_to_group", {}, account | {"GroupName": "adviser"})
+        delivery = account | {"MessageAction": "RESEND", "DesiredDeliveryMediums": ["EMAIL"]}
+        if delivery_fails:
+            stub.add_client_error("admin_create_user", "CodeDeliveryFailureException", expected_params=delivery)
+        else:
+            stub.add_response("admin_create_user", {"User": user}, delivery)
+        response = client.post("staff/invitations", headers=ADMIN, json=payload)
+        if delivery_fails:
+            assert response.status_code == 502 and "Resend it" in response.json()["detail"]
+        else:
+            assert response.status_code == 201
+            assert response.json() == {"invitation_sent": True, "local_password": None}
+
+        assert AcademicStore().section(section["id"])["adviser_id"] == subject
+        for group, users in (("admin", []), ("adviser", [user])):
+            stub.add_response("list_users_in_group", {"Users": users}, {"UserPoolId": pool_id, "GroupName": group})
+        directory = client.get("staff/directory", headers=ADMIN)
+        assert directory.status_code == 200 and directory.json() == [{
+            "id": subject, "name": "Maria Santos", "email": email, "role": "adviser",
+            "status": "pending", "can_resend": True,
+            "sections": [{key: section[key] for key in ("id", "year_id", "name", "grade_level")}],
+        }]
+        stub.assert_no_pending_responses()
+
+
+def test_staff_invitations_and_directory_are_admin_only(application):
+    client, _ = application
+    payload = {"first_name": "Maria", "last_name": "Santos", "email": "maria@example.com", "role": "adviser"}
+    for headers, status in ((ADVISER, 403), ({}, 401)):
+        assert client.get("staff/directory", headers=headers).status_code == status
+        assert client.post("staff/invitations", headers=headers, json=payload).status_code == status
+        assert client.post("staff/invitations/subject/resend", headers=headers).status_code == status
+        assert client.delete("staff/subject", headers=headers).status_code == status
+
+
+def test_staff_deletion_revokes_existing_token_and_allows_cognito_retry(application, monkeypatch):
+    client, _ = application
+    pool_id = "us-east-1_pool"
+    monkeypatch.setenv("SMART_COGNITO_POOL_ID", pool_id)
+    section_id, enrollment_id = create_record(client)
+    year = client.post("years", headers=ADMIN, json={"name": "2027-2028"}).json()
+    next_section_id = client.post("sections", headers=ADMIN, json={
+        "year_id": year["id"], "name": "Jasmine", "grade_level": 9, "adviser_id": "adviser-one",
+    }).json()["id"]
+    assert client.get("years", headers=ADVISER).status_code == 200
+    assert client.delete("staff/admin", headers=ADMIN).status_code == 409
+    cognito = boto3.client("cognito-idp")
+    monkeypatch.setattr(aws_staff, "cognito_client", lambda: cognito)
+    account = {"UserPoolId": pool_id, "Username": "canonical-adviser"}
+    user = {
+        "Username": account["Username"], "Enabled": True, "UserStatus": "CONFIRMED",
+        "Attributes": [{"Name": "sub", "Value": "adviser-one"}, {"Name": "email", "Value": "one@example.com"}],
+    }
+
+    with Stubber(cognito) as stub:
+        for retry in (False, True):
+            for group, users in (("admin", []), ("adviser", [user])):
+                stub.add_response("list_users_in_group", {"Users": users}, {"UserPoolId": pool_id, "GroupName": group})
+            if retry:
+                stub.add_response("admin_delete_user", {}, account)
+            else:
+                stub.add_client_error("admin_delete_user", "TooManyRequestsException", expected_params=account)
+            response = client.delete("staff/adviser-one", headers=ADMIN)
+            assert response.status_code == (204 if retry else 502), response.text
+            assert client.get("years", headers=ADVISER).status_code == 401
+            assert client.get("years", headers=OTHER).status_code == 200
+            assert AcademicStore().section(section_id)["adviser_id"] is None
+            assert AcademicStore().section(next_section_id)["adviser_id"] is None
+            assert AcademicStore().enrollment(enrollment_id)["section_id"] == section_id
+        stub.assert_no_pending_responses()
+
+
 def download(response):
     assert response.status_code == 200, response.text
     url = response.json()["url"]
@@ -103,9 +207,9 @@ def test_aws_form_upload_and_download_permissions(application):
     client, _ = application
     section_id, enrollment_id = create_record(client)
     assert client.get("forms/templates", headers=ADVISER).json()["sf9"]["configured"]
-    assert client.get("forms/templates/sf10/preview", headers=ADVISER).status_code == 403
+    assert download(client.get("forms/templates/sf10/preview", headers=ADVISER)).startswith(b"%PDF")
     assert client.get(f"forms/sf9/{enrollment_id}", headers=OTHER).status_code == 404
-    assert client.get(f"forms/sf10/{LRN}", headers=ADVISER).status_code == 403
+    assert client.get(f"forms/sf10/{LRN}", headers=OTHER).status_code == 404
     assert len(PdfReader(BytesIO(download(client.get(f"forms/sf9/sections/{section_id}", headers=ADVISER)))).pages)
 
     stream = BytesIO()
@@ -193,6 +297,7 @@ def test_bulk_masterlist_is_invisible_until_all_dynamo_pages_are_committed(appli
         if any("ConditionCheck" in operation for operation in operations):
             staging_pages.append(len(operations))
             assert len(AcademicStore(table).class_records(section_id)) == 1
+            assert len(AcademicStore(table).roster(section_id)) == 1
         return execute(**args)
 
     monkeypatch.setattr(table.meta.client, "transact_write_items", observe)
@@ -202,3 +307,126 @@ def test_bulk_masterlist_is_invisible_until_all_dynamo_pages_are_committed(appli
     assert result.status_code == 200, result.text
     assert len(staging_pages) > 1
     assert len(AcademicStore(table).class_records(section_id)) == 41
+
+
+def test_aws_adviser_sf10_only_renders_assigned_locked_history(application):
+    client, table = application
+    section_id, _ = create_record(client)
+    year = client.post("years", headers=ADMIN, json={"name": "2025-2026"}).json()
+    prior = client.post("sections", headers=ADMIN, json={
+        "year_id": year["id"], "name": "Prior section", "grade_level": 9, "adviser_id": "adviser-two",
+    })
+    assert prior.status_code == 201
+    prior_id = prior.json()["id"]
+    historical = client.post("history", headers=ADMIN, json={
+        "section_id": prior_id, "lrn": LRN, "full_name": "Sample Learner",
+        "finals": [{"subject": "Mathematics", "grade": 86}], "status": "active",
+    })
+    assert historical.status_code == 201, historical.text
+    path = f"forms/sf10/{LRN}"
+    batch = f"forms/sf10/sections/{section_id}"
+
+    def text(response):
+        return " ".join(page.extract_text() for page in PdfReader(BytesIO(download(response))).pages)
+
+    adviser_pdf = text(client.get(path, headers=ADVISER))
+    assert "2026-2027" in adviser_pdf and "2025-2026" not in adviser_pdf
+    assert text(client.get(batch, headers=ADVISER)) == adviser_pdf
+    assert "2025-2026" in text(client.get(path, headers=ADMIN))
+    assert client.get(batch, headers=OTHER).status_code == 404
+    assert client.get(f"forms/sf10/sections/{prior_id}", headers=ADVISER).status_code == 404
+    assert AcademicStore(table).student_history(LRN, staff=aws_workspace.StaffIdentity(
+        subject="unassigned", role="adviser",
+    )) == []
+
+
+def test_roster_backfill_preserves_legacy_and_projected_learners(application):
+    client, table = application
+    section_id, enrollment_id = create_record(client)
+    path = f"sections/{section_id}"
+    workbook = workbook_response("masterlist.xlsx", ("lrn", "full_name"), [("012345678902", "Sample Other")], ())
+    response = client.post(f"{path}/masterlist", headers=ADMIN, files={"file": ("masterlist.xlsx", workbook.body)})
+    assert response.status_code == 200, response.text
+
+    store = AcademicStore(table)
+    key = roster_key(section_id, enrollment_id)
+    mutation = store.begin()
+    mutation.put(key, {"id": enrollment_id})
+    mutation.commit()
+    revision_key = dict(zip(("pk", "sk"), CONTROL))
+
+    def revision():
+        return table.get_item(Key=revision_key)["Item"]["revision"]
+
+    expected = client.get(f"{path}/students", headers=ADVISER).json()
+    assert len(expected) == 2
+    assert client.post(f"{path}/students/lookup", headers=ADVISER, json={"query": LRN}).json() == {
+        "learner": {"id": enrollment_id, "lrn": LRN, "full_name": "Sample Learner"}, "ambiguous": False,
+    }
+    assert client.post(f"{path}/students/lookup", headers=ADVISER, json={"query": "Sample"}).json() == {
+        "learner": None, "ambiguous": True,
+    }
+
+    previous = revision()
+    assert store.backfill_roster(section_id) == 1 and revision() == previous
+    assert store.get(key) == {"id": enrollment_id}
+    assert store.backfill_roster(section_id, apply=True) == 1 and revision() == previous + 1
+    assert store.backfill_roster(section_id, apply=True) == 0 and revision() == previous + 1
+    assert store.get(key)["full_name"] == "Sample Learner"
+    assert client.get(f"{path}/students", headers=ADVISER).json() == expected
+
+
+def test_roster_lookup_reflects_lock_promotion_rename_and_adviser_access(application):
+    client, _ = application
+    sections = []
+    for year_name, name, grade, adviser in (
+        ("2025-2026", "Courage", 8, "adviser-one"),
+        ("2026-2027", "Hope", 9, "adviser-two"),
+    ):
+        year = client.post("years", headers=ADMIN, json={"name": year_name})
+        assert year.status_code == 201, year.text
+        section = client.post("sections", headers=ADMIN, json={
+            "year_id": year.json()["id"], "name": name, "grade_level": grade, "adviser_id": adviser,
+        })
+        assert section.status_code == 201, section.text
+        sections.append(f"sections/{section.json()['id']}")
+    prior, current = sections
+
+    def upload(path, name):
+        workbook = workbook_response("masterlist.xlsx", ("lrn", "full_name"), [(LRN, name)], ())
+        return client.post(f"{path}/masterlist", headers=ADMIN, files={"file": ("masterlist.xlsx", workbook.body)})
+
+    assert upload(prior, "Sample Learner").status_code == 200
+    original = client.get(f"{prior}/students", headers=ADVISER).json()[0]
+    enrollment = f"enrollments/{original['id']}"
+    assert not original["locked"]
+    locked = client.post(f"{enrollment}/lock", headers=ADMIN, json={"finals": [{"subject": "Mathematics", "grade": 90}]})
+    assert locked.status_code == 200, locked.text
+    assert client.get(f"{prior}/students", headers=ADVISER).json()[0]["locked"] is True
+    promoted = client.post(f"{enrollment}/promote", headers=ADMIN, json={"section_id": int(current.split("/")[-1])})
+    assert promoted.status_code == 200, promoted.text
+    assert client.get(f"{prior}/students", headers=ADVISER).json()[0]["status"] == "promoted"
+    rename = upload(current, "Corrected Learner")
+    assert rename.json()["profiles_updated"] == 1
+
+    for path, actor, blocked in ((prior, ADVISER, OTHER), (current, OTHER, ADVISER)):
+        students = client.get(f"{path}/students", headers=actor).json()
+        assert len(students) == 1 and students[0]["full_name"] == "Corrected Learner"
+        assert client.get(f"{path}/students", headers=blocked).status_code == 404
+        for query in (LRN, "Correct Lear"):
+            result = client.post(f"{path}/students/lookup", headers=actor, json={"query": query})
+            assert result.json()["learner"]["id"] == students[0]["id"]
+        assert client.post(f"{path}/students/lookup", headers=blocked, json={"query": LRN}).status_code == 404
+
+    for actor, expected_year, expected_section, locked in (
+        (ADVISER, "2025-2026", "Courage", True),
+        (OTHER, "2026-2027", "Hope", False),
+        (ADMIN, "2026-2027", "Hope", False),
+    ):
+        for query in (LRN, "rected lear"):
+            result = client.post("students/lookup", headers=actor, json={"query": query})
+            assert result.status_code == 200, result.text
+            assert result.json() == {"learners": [{
+                "full_name": "Corrected Learner", "school_year": expected_year,
+                "section_name": expected_section, "grade_level": 8 if locked else 9, "locked": locked,
+            }], "has_more": False}

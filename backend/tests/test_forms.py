@@ -206,7 +206,7 @@ def test_template_preview_uses_the_configured_blank_pdf_and_respects_form_access
     sf10 = "/api/forms/templates/sf10/preview"
 
     assert client.get(sf9).status_code == 401
-    assert client.get(sf10, headers=adviser).status_code == 403
+    assert client.get(sf10, headers=adviser).content == forms.built_in_template("sf10").pdf
     assert client.get(sf10, headers=registrar).content == forms.built_in_template("sf10").pdf
     blank = client.get(sf9, headers=adviser)
     assert blank.status_code == 200 and blank.content == forms.built_in_template("sf9").pdf
@@ -275,7 +275,7 @@ def test_default_sf10_populates_both_sides_from_verified_details_and_locked_hist
     url = f"/api/forms/sf10/{lrn}"
     status = client.get("/api/forms/templates", headers=adviser).json()
     assert status["sf10"] == {"configured": True, "page_count": 2, "updated_at": None}
-    assert client.get(url, headers=adviser).status_code == 403
+    assert client.get(url, headers=adviser).status_code == 404
     assert client.get("/api/forms/sf10/000000000002", headers=registrar).status_code == 404
 
     original = client.get(url, headers=registrar)
@@ -382,9 +382,23 @@ def test_form_routes_enforce_scope_and_use_locked_history(api):
     assert pdf_text(current.content) == ["Synthetic page 1\nSynthetic Learner\n2025-2026\n84\n"]
     assert client.get("/api/forms/sf9/sections/2", headers=adviser).status_code == 200
 
-    assert client.get("/api/forms/sf10/000000000001", headers=adviser).status_code == 403
-    assert client.get("/api/forms/sf10/sections/2", headers=adviser).status_code == 403
+    sf10_path = "/api/forms/sf10/000000000001"
+    sf10_batch = "/api/forms/sf10/sections/2"
+    denied = client.get(sf10_path, headers=adviser)
+    assert denied.status_code == 404
+    assert denied.json() == client.get("/api/forms/sf10/012345678901", headers=adviser).json()
+    assert client.get(sf10_batch, headers=adviser).status_code == 409
+    assert client.get(sf10_batch, headers=outsider).status_code == 404
+    assert client.post("/api/enrollments/2/lock", headers=adviser).status_code == 403
     history = client.get("/api/forms/sf10/000000000001", headers=registrar)
     assert history.headers["content-disposition"] == 'attachment; filename="SMART-SF10-JHS.pdf"'
     assert pdf_text(history.content) == ["Synthetic page 1\nSynthetic Learner\n2024-2025\n92\n"]
-    assert pdf_text(client.get("/api/forms/sf10/sections/2", headers=registrar).content) == pdf_text(history.content)
+    assert pdf_text(client.get(sf10_batch, headers=registrar).content) == pdf_text(history.content)
+    assert pdf_text(client.get(sf10_path, headers=outsider).content) == pdf_text(history.content)
+
+    with Session(engine) as db:
+        db.get(academic.Enrollment, 2).locked = True
+        db.commit()
+    scoped = client.get(sf10_path, headers=adviser)
+    assert scoped.status_code == 200 and pdf_text(scoped.content) == ["Synthetic page 1\nSynthetic Learner\n2025-2026\n"]
+    assert pdf_text(client.get(sf10_batch, headers=adviser).content) == pdf_text(scoped.content)

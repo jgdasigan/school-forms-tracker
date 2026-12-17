@@ -54,6 +54,33 @@ test('first-login password change allows the Cognito access token to open the st
   const jwt = extra => `${encode({ alg: 'RS256' })}.${encode({ ...claims, ...extra })}.test-signature`
   const accessToken = jwt({ token_use: 'access', scope: 'aws.cognito.signin.user.admin' })
   const profile = { id: claims.sub, email, name: 'Test Teacher', role: 'adviser' }
+  const uploaded = []
+  let followupCalls = 0
+  const previousXhr = Object.getOwnPropertyDescriptor(globalThis, 'XMLHttpRequest')
+  Object.defineProperty(globalThis, 'XMLHttpRequest', { configurable: true, value: class {
+    upload = {}
+    headers = new Headers()
+    open(method, url) {
+      assert.equal(method, 'POST')
+      assert.equal(url, 'https://files.example')
+    }
+    setRequestHeader(name, value) { this.headers.set(name, value) }
+    getResponseHeader() { return null }
+    send(body) {
+      assert.equal(this.headers.has('Authorization'), false)
+      assert.equal(body.get('key'), 'uploads/signed')
+      uploaded.push(body.get('file'))
+      requests.push('upload-to-s3')
+      this.upload.onprogress({ lengthComputable: true, loaded: 4, total: 8 })
+      this.status = 204
+      this.onload()
+      this.onloadend()
+    }
+  } })
+  t.after(() => {
+    if (previousXhr) Object.defineProperty(globalThis, 'XMLHttpRequest', previousXhr)
+    else delete globalThis.XMLHttpRequest
+  })
 
   globalThis.fetch.mock.mockImplementation(async (input, options) => {
     const request = new Request(input, options)
@@ -68,20 +95,23 @@ test('first-login password change allows the Cognito access token to open the st
         purpose: 'spreadsheet', filename: 'grades.xlsx', content_type: 'application/octet-stream', size: 8,
       })
       requests.push('new-upload')
-      return Response.json({ url: 'https://files.example', fields: { key: 'uploads/signed' }, upload_id: 'signed' })
-    }
-    if (request.url === 'https://files.example/') {
-      assert.equal(request.headers.get('Authorization'), null)
-      const body = await request.formData()
-      assert.equal(body.get('key'), 'uploads/signed')
-      assert.equal(await body.get('file').text(), 'workbook')
-      requests.push('upload-to-s3')
-      return new Response(null, { status: 204 })
+      return Response.json({
+        url: 'https://files.example', fields: { key: 'uploads/signed' }, upload_id: 'signed', expires_in: 300,
+      })
     }
     if (request.url === `${apiUrl}/api/sections/1/grades/import?term=1`) {
       assert.equal(request.headers.get('Authorization'), `Bearer ${accessToken}`)
       assert.equal((await request.formData()).get('file'), 'signed')
       requests.push('import-grades')
+      return Response.json({ updated: 1 })
+    }
+    if (request.url === `${apiUrl}/api/sections/1/grades/import-workbook`) {
+      assert.equal(request.headers.get('Authorization'), `Bearer ${accessToken}`)
+      assert.equal((await request.formData()).get('file'), 'signed')
+      requests.push('process-workbook')
+      if (++followupCalls === 2) {
+        return Response.json({ detail: { code: 'upload_unavailable', message: 'Upload expired.' } }, { status: 409 })
+      }
       return Response.json({ updated: 1 })
     }
     assert.equal(new URL(request.url).origin, endpoint)
@@ -143,12 +173,24 @@ test('first-login password change allows the Cognito access token to open the st
   assert.deepEqual(await api('/auth/me'), profile)
   const form = new FormData()
   form.append('file', new Blob(['workbook'], { type: 'application/octet-stream' }), 'grades.xlsx')
-  assert.deepEqual(await api('/sections/1/grades/import?term=1', { method: 'POST', body: form }), { updated: 1 })
+  const progress = []
+  const options = { method: 'POST', body: form, onUploadProgress: step => progress.push(step) }
+  assert.deepEqual(await api('/sections/1/grades/import?term=1', options), { updated: 1 })
+  assert.deepEqual(progress.splice(0), [
+    { phase: 'preparing' }, { phase: 'uploading' }, { phase: 'uploading', percent: 50 }, { phase: 'processing' },
+  ])
+  const followup = () => api('/sections/1/grades/import-workbook', options)
+  await followup()
+  assert.deepEqual(progress.splice(0), [{ phase: 'preparing' }, { phase: 'processing' }])
+  await assert.rejects(followup(), { status: 409, message: 'Upload expired.' })
+  await followup()
+  assert.deepEqual(await Promise.all(uploaded.map(file => file.text())), ['workbook', 'workbook'])
   await cognito.endCognitoSession()
   await assert.rejects(cognito.cognitoApi('/auth/me'), cognito.CognitoSessionMissing)
   assert.deepEqual(requests, [
     'AWSCognitoIdentityProviderService.InitiateAuth', 'PASSWORD_VERIFIER', 'NEW_PASSWORD_REQUIRED',
     'staff-profile', 'staff-profile', 'new-upload', 'upload-to-s3', 'import-grades',
+    'process-workbook', 'process-workbook', 'new-upload', 'upload-to-s3', 'process-workbook',
   ])
 })
 
@@ -185,4 +227,54 @@ test('public SF10 download does not send an authorization header to API Gateway 
   const { apiBlob } = await vite.ssrLoadModule('/src/api.ts')
   const pdf = await apiBlob('/public/requests/pdf', { method: 'POST', body: '{"ticket":"XYZ-12345","access_code":"example"}' })
   assert.equal(await pdf.text(), '%PDF-synthetic')
+})
+
+test('a throttled authenticated read retries once and preserves its credentials', async t => {
+  installBrowser(t)
+  let requests = 0
+  globalThis.fetch.mock.mockImplementation(async (url, options) => {
+    assert.equal(url, `${apiUrl}/api/sections/1/students`)
+    assert.equal(options.headers.get('Authorization'), 'Bearer cognito-access-token')
+    return ++requests === 1
+      ? Response.json({}, { status: 429, headers: { 'Retry-After': '0' } })
+      : Response.json([{ id: 1 }])
+  })
+  const { api } = await vite.ssrLoadModule('/src/api.ts')
+  assert.deepEqual(await api('/sections/1/students', {
+    headers: { Authorization: 'Bearer cognito-access-token' },
+  }), [{ id: 1 }])
+  assert.equal(requests, 2)
+})
+
+test('read retries stop at one and skip public requests, writes, and long retry windows', async t => {
+  installBrowser(t)
+  let retryAfter = '0'
+  globalThis.fetch.mock.mockImplementation(async () => Response.json({}, {
+    status: 429, headers: { 'Retry-After': retryAfter },
+  }))
+  const { api } = await vite.ssrLoadModule('/src/api.ts')
+  const headers = { Authorization: 'Bearer cognito-access-token' }
+  await assert.rejects(api('/sections/1/students', { headers }), { status: 429 })
+  assert.equal(globalThis.fetch.mock.callCount(), 2)
+  await assert.rejects(api('/sections/1/masterlist', { headers, method: 'POST' }), { status: 429 })
+  assert.equal(globalThis.fetch.mock.callCount(), 3)
+  await assert.rejects(api('/health', { headers }), { status: 429 })
+  assert.equal(globalThis.fetch.mock.callCount(), 4)
+  retryAfter = '60'
+  await assert.rejects(api('/sections/1/students', { headers }), { status: 429 })
+  assert.equal(globalThis.fetch.mock.callCount(), 5)
+})
+
+test('navigation aborts a pending throttle retry', async t => {
+  installBrowser(t)
+  const controller = new AbortController()
+  globalThis.fetch.mock.mockImplementation(async () => {
+    setTimeout(() => controller.abort(), 0)
+    return Response.json({}, { status: 429, headers: { 'Retry-After': '1' } })
+  })
+  const { api } = await vite.ssrLoadModule('/src/api.ts')
+  await assert.rejects(api('/sections/1/students', {
+    headers: { Authorization: 'Bearer cognito-access-token' }, signal: controller.signal,
+  }), { name: 'AbortError' })
+  assert.equal(globalThis.fetch.mock.callCount(), 1)
 })

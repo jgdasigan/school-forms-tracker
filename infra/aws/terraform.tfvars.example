@@ -1,6 +1,12 @@
 name       = "smart-pilot"
 aws_region = "ap-southeast-1"
 
+# For bursty whole-class imports, opt into per-request DynamoDB billing.
+# dynamodb_billing_mode = "PAY_PER_REQUEST"
+
+# Authenticated workspace routes only; public routes keep the stage defaults.
+# staff_route_throttle = { rate = 20, burst = 40 }
+
 frontend_origins = []
 # After creating Amplify, add its exact origin, without a trailing slash.
 # frontend_origins = ["https://main.example.amplifyapp.com"]

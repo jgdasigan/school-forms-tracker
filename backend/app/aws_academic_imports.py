@@ -37,7 +37,10 @@ def new_section(store: AcademicStore, mutation: AcademicMutation, data) -> dict:
 
 def put_signatories(store: AcademicStore, mutation: AcademicMutation, section_id: int, names: dict) -> None:
     if names:
-        mutation.put(signatories_key(section_id), store.signatories(section_id) | names)
+        previous = store.signatories(section_id)
+        updated = previous | names
+        if updated != previous:
+            mutation.put(signatories_key(section_id), updated)
 
 
 def save_masterlist(store, mutation, staff, section, rows, signatories, start_term=None) -> dict:
@@ -92,7 +95,7 @@ def save_masterlist(store, mutation, staff, section, rows, signatories, start_te
                     continue
                 edits[name] = value
             if edits:
-                mutation.put(profile_key, student | edits)
+                mutation.update_student(student, student | edits)
                 profile_changed = True
                 updated += 1
         else:
@@ -216,7 +219,7 @@ def _validate_term(term, rows, enrolled, months):
 
 def save_term_imports(
     store: AcademicStore, mutation: AcademicMutation, section_id: int, terms: dict[int, ParsedTerm],
-    signatories: dict[str, str], workbook_rows: list[SheetRow],
+    signatories: dict[str, str], workbook_rows: list[SheetRow], *, pack_workbook: bool = False,
 ) -> tuple[dict, int]:
     enrolled = {student["lrn"]: (record, student["full_name"]) for record, student in store.class_records(section_id)}
     monthly_lrns = {
@@ -260,7 +263,7 @@ def save_term_imports(
     for (enrollment_id, month), data in workbook_changes.items():
         mutation.put(workbook_attendance_key(enrollment_id, month), data.model_dump())
     put_signatories(store, mutation, section_id, signatories)
-    mutation.commit()
+    mutation.commit(pack_workbook=pack_workbook)
     return results, len(workbook_changes)
 
 

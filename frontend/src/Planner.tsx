@@ -635,7 +635,7 @@ export function Planner({ view = 'calendar' }: { view?: 'calendar' | 'tasks' }) 
           <p>{view === 'calendar' ? 'Plan your classes, events, and deadlines in one place.' : 'Organize your tasks by status and keep track of deadlines.'}</p>
         </div>
         <div className="planner-controls">
-          {view === 'calendar' && <button type="button" className="planner-button" onClick={() => setScheduleOpen(true)}><Repeat2 size={17} /> Recurring classes</button>}
+          {view === 'calendar' && <button type="button" className="planner-button" onClick={() => setScheduleOpen(true)}><Repeat2 size={17} /> Add recurring classes</button>}
           <button type="button" className="planner-button planner-primary" onClick={() => showEditor({ kind: view === 'calendar' ? 'event' : 'task', day: selectedDay })}>
             <Plus size={18} /> {view === 'calendar' ? 'New event' : 'Create task'}
           </button>

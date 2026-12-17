@@ -21,6 +21,7 @@ LAMBDA_SOURCES = (
     "app/aws_academic_domain.py",
     "app/aws_academic_imports.py",
     "app/aws_academic_storage.py",
+    "app/aws_errors.py",
     "app/aws_files.py",
     "app/aws_forms.py",
     "app/aws_planner.py",
@@ -39,6 +40,7 @@ LAMBDA_SOURCES = (
     "app/planner_domain.py",
     "app/release_domain.py",
     "app/spreadsheets.py",
+    "app/staff_domain.py",
 )
 
 

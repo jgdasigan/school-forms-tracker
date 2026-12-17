@@ -2,7 +2,9 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'rea
 import { BookOpen, Check, ClipboardList, Clock3, Pencil, Plus, X } from 'lucide-react'
 import { api } from './api'
 import { CalendarAttachment } from './CalendarAttachment'
+import { FileDropzone, type FileUploadState } from './components/FileDropzone'
 import { Modal } from './components/Modal'
+import type { UploadProgress } from './fileUpload'
 import type { TaskStatus } from './TaskBoard'
 
 type Lesson = {
@@ -56,6 +58,8 @@ export function CalendarDetails({ title, subtitle, classDetails, description, pa
   const [actionError, setActionError] = useState('')
   const [busy, setBusy] = useState(false)
   const [remove, setRemove] = useState(false)
+  const [attachment, setAttachment] = useState<File>()
+  const [upload, setUpload] = useState<FileUploadState>()
   const close = useRef<HTMLButtonElement>(null)
   const lessonEdit = useRef<HTMLButtonElement>(null)
   const returnFocus = useRef<HTMLButtonElement>(null)
@@ -80,6 +84,12 @@ export function CalendarDetails({ title, subtitle, classDetails, description, pa
     return () => request.abort()
   }, [path, attempt])
 
+  function chooseAttachment(file?: File) {
+    setAttachment(file)
+    setUpload(undefined)
+    setActionError('')
+  }
+
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (busy || !lesson || !editing) return
@@ -89,7 +99,7 @@ export function CalendarDetails({ title, subtitle, classDetails, description, pa
     const lines = text('assignments').split(/\r?\n/).map(line => line.trim()).filter(Boolean)
     const assignments = editing.section !== 'assignments' ? lesson.assignments
       : editing.action === 'add' ? [...lesson.assignments, ...lines] : lines
-    const file = fields.get('attachment')
+    const file = editing.section === 'lesson' ? attachment : undefined
     if (editing.section === 'assignments' && editing.action === 'add' && !lines.length) {
       setActionError('Enter at least one assignment.')
       return
@@ -98,7 +108,7 @@ export function CalendarDetails({ title, subtitle, classDetails, description, pa
       setActionError('Enter up to 30 assignments, with no more than 300 characters on each line.')
       return
     }
-    if (file instanceof File && file.size > 10 * 1024 * 1024) {
+    if (file && file.size > 10 * 1024 * 1024) {
       setActionError('Lesson plan files must be 10 MB or smaller.')
       return
     }
@@ -107,14 +117,20 @@ export function CalendarDetails({ title, subtitle, classDetails, description, pa
       assignments,
       title: editing.section === 'lesson' ? text('title') : lesson.title,
       description: editing.section === 'lesson' ? text('description') : lesson.description,
-      remove_attachment: editing.section === 'lesson' && remove && !(file instanceof File && file.name),
+      remove_attachment: editing.section === 'lesson' && remove && !file,
     }))
-    if (file instanceof File && file.name) payload.set('file', file)
+    if (file) payload.set('file', file)
     setBusy(true)
+    const reportProgress = file
+      ? (progress: UploadProgress) => setUpload({ file, progress, processing: 'Saving lesson plan…' })
+      : undefined
+    reportProgress?.({ phase: 'preparing' })
     try {
-      setLesson(await api<Lesson>(path, { method: 'PUT', body: payload }))
+      setLesson(await api<Lesson>(path, { method: 'PUT', body: payload, onUploadProgress: reportProgress }))
+      setUpload(undefined)
       setEditing(null)
     } catch (error) {
+      setUpload(current => current && { ...current, outcome: 'failed' })
       setActionError(message(error))
     } finally {
       setBusy(false)
@@ -130,7 +146,7 @@ export function CalendarDetails({ title, subtitle, classDetails, description, pa
     function open(action: EditMode['action'], trigger: HTMLButtonElement) {
       returnFocus.current = trigger
       setRemove(false)
-      setActionError('')
+      chooseAttachment()
       setEditing({ section, action })
     }
 
@@ -163,10 +179,10 @@ export function CalendarDetails({ title, subtitle, classDetails, description, pa
           ) : <>
             <label>Lesson plan title<input name="title" defaultValue={lesson.title} maxLength={120} autoFocus={!adding || !hasPlan} /></label>
             <label>Lesson plan description<textarea name="description" rows={4} defaultValue={lesson.description} maxLength={4000} /></label>
-            <label>{name ? 'Replace attachment' : 'Attach lesson plan'}<input name="attachment" type="file" accept=".pdf,.png,.jpg,.jpeg,.docx"
-              autoFocus={adding && hasPlan} required={adding && hasPlan} />
-              <small>Up to 10 MB. PDF and images can be previewed; Word files can be downloaded.</small>
-            </label>
+            <FileDropzone label={name ? 'Replace attachment' : 'Attach lesson plan'} accept=".pdf,.png,.jpg,.jpeg,.docx"
+              formats="PDF, PNG, JPG, or DOCX · Up to 10 MB" file={attachment} upload={upload} retry="submit"
+              onFile={chooseAttachment} disabled={busy} autoFocus={adding && hasPlan} required={adding && hasPlan}
+              help="PDF and images can be previewed; Word files can be downloaded." />
             {name && <label className="planner-check-label"><input type="checkbox" checked={remove} onChange={event => setRemove(event.target.checked)} /> Remove {name}</label>}
           </>}
         </fieldset>
@@ -224,7 +240,7 @@ export function CalendarDetails({ title, subtitle, classDetails, description, pa
                 disabled={!!editing} onModify={shouldRemove => {
                   returnFocus.current = lessonEdit.current
                   setRemove(shouldRemove)
-                  setActionError('')
+                  chooseAttachment()
                   setEditing({ section: 'lesson', action: 'edit' })
                 }} />}
             </>}

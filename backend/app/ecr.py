@@ -215,14 +215,22 @@ def has_attendance(workbook: Workbook) -> bool:
 
 
 def read_attendance(workbook: Workbook, target: EcrClass) -> list[SheetRow]:
-    if not has_attendance(workbook):
+    if ATTENDANCE_SHEET not in workbook.sheetnames:
         return []
-    sheet = workbook[ATTENDANCE_SHEET]
+    # Read-only worksheets stream from the beginning on each cell lookup.
+    rows = dict(enumerate(workbook[ATTENDANCE_SHEET].iter_rows(
+        min_row=12, max_row=117, max_col=16, values_only=True,
+    ), 12))
+    populated = [(number, row) for number, row in rows.items()
+                 if 14 <= number <= 114 and any(_text(value) for value in row[5:16])]
+    if not populated:
+        return []
+    empty_row = (None,) * 16
     validation = SpreadsheetValidation(ATTENDANCE_SHEET)
     if (
-        _text(sheet["B116"].value) != "total number of school days"
-        or any(_text(sheet.cell(row, col).value)[:3] != name
-               for row in (12, 116) for col, (_, name) in enumerate(ATTENDANCE_MONTHS, 6))
+        _text(rows.get(116, empty_row)[1]) != "total number of school days"
+        or any(_text(rows.get(number, empty_row)[col])[:3] != name
+               for number in (12, 116) for col, (_, name) in enumerate(ATTENDANCE_MONTHS, 5))
     ):
         validation.add(12, "months", "Use the attendance summary with June–April in columns F–P and school days in row 117.")
     validation.raise_if_invalid(
@@ -230,16 +238,11 @@ def read_attendance(workbook: Workbook, target: EcrClass) -> list[SheetRow]:
         code="invalid_workbook_attendance",
     )
     roster = _roster(workbook, target)
-    school_days = next(
-        sheet.iter_rows(min_row=117, max_row=117, min_col=6, max_col=16, values_only=True),
-        (None,) * len(ATTENDANCE_MONTHS),
-    )
+    school_days = rows.get(117, empty_row)[5:16]
     result = []
     seen = set()
     invalid_totals = set()
-    for number, row in enumerate(sheet.iter_rows(min_row=14, max_row=114, max_col=16, values_only=True), 14):
-        if not any(_text(value) for value in row[5:16]):
-            continue
+    for number, row in populated:
         name_ref = _source_cell(row[2])
         lrn_column = {"L": "M", "Q": "R"}.get(name_ref[0]) if name_ref else None
         lrn_ref = f"{lrn_column}{name_ref[1:]}" if lrn_column else None

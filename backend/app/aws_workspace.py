@@ -1,7 +1,7 @@
 import json
 import os
 from functools import lru_cache
-from typing import Annotated, Literal
+from typing import Annotated
 
 from botocore.exceptions import ClientError
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -9,10 +9,10 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, StringConstraints
 
 from .academic_year import parse_year_name
+from .staff_domain import Role
 
 router = APIRouter()
 bearer = HTTPBearer(auto_error=False)
-Role = Literal["registrar", "adviser"]
 YEARS_PARTITION = "SCHOOL_YEARS"
 YEAR_PREFIX = "YEAR#"
 ACTIVE_YEAR_KEY = "ACTIVE"
@@ -56,6 +56,16 @@ def records_table():
     return boto3.resource("dynamodb").Table(os.environ["SMART_RECORDS_TABLE"])
 
 
+def revoked_staff_key(subject: str) -> tuple[str, str]:
+    return f"STAFF#{subject}", "REVOKED"
+
+
+def staff_access_revoked(subject: str) -> bool:
+    from .aws_academic_storage import AcademicStore
+
+    return AcademicStore().get(revoked_staff_key(subject)) is not None
+
+
 def access_claims(request: Request) -> dict:
     event = request.scope.get("aws.event") or {}
     authorizer = event.get("requestContext", {}).get("authorizer") or {}
@@ -84,11 +94,12 @@ def staff_identity(request: Request) -> StaffIdentity:
     if not isinstance(subject, str) or not subject:
         raise HTTPException(401, "The Cognito access token is missing its user identity.")
     groups = gateway_groups(claims.get("cognito:groups"))
-    if "admin" in groups:
-        return StaffIdentity(subject=subject, role="registrar")
-    if "adviser" in groups:
-        return StaffIdentity(subject=subject, role="adviser")
-    raise HTTPException(403, "Ask your school administrator to add you to the admin or adviser group in Cognito.")
+    if "admin" not in groups and "adviser" not in groups:
+        raise HTTPException(403, "Ask your school administrator to add you to the admin or adviser group in Cognito.")
+    # API Gateway can still accept an unexpired JWT after its Cognito account has been deleted.
+    if staff_access_revoked(subject):
+        raise HTTPException(401, "This staff account no longer has access.")
+    return StaffIdentity(subject=subject, role="registrar" if "admin" in groups else "adviser")
 
 
 def registrar_identity(staff: Annotated[StaffIdentity, Depends(staff_identity)]) -> StaffIdentity:

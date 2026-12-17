@@ -98,7 +98,7 @@
   max-inline-size: 23rem;
 }
 
-.rr-grade-selectors { column-gap: 10px; }
+.rr-grade-selectors { align-items: flex-start; column-gap: 10px; }
 .rr-grade-selectors > .picker-field {
   flex-basis: 13.5rem;
   grid-template-columns: max-content minmax(7rem, 1fr);
@@ -109,6 +109,8 @@
   grid-template-columns: max-content minmax(5rem, 1fr);
   max-inline-size: 10rem;
 }
+
+.rr-grade-upload { flex: 1 1 14rem; min-width: 0; }
 
 .rr-header-tools {
   align-items: center;
@@ -585,6 +587,65 @@ details.rr-setup-disclosure > div { padding: .25rem .75rem .65rem; }
 .rr-import-steps li { padding-inline-start: .2rem; font-size: .87rem; }
 .rr-import-steps li::marker { color: var(--rr-accent); font-weight: 750; }
 .rr-import-steps p { color: var(--rr-muted); margin-top: .2rem; }
+.rr-history-import { display: grid; gap: .75rem; }
+.rr-history-import > button { justify-self: start; }
+.rr-template-kind { max-inline-size: 15rem; }
+
+.rr-template-layout {
+  display: grid;
+  align-items: start;
+  gap: 14px;
+}
+
+.rr-template-layout > .rr-setup-section {
+  border-block-start: 1px solid var(--rr-line);
+  padding-block-start: 14px;
+}
+
+.rr-template-preview {
+  --forms-inset: 14px;
+  --forms-summary-gap: 12px;
+  margin-block-start: 10px;
+}
+
+.rr-template-preview .rr-summary-thumbnail {
+  position: relative;
+  min-block-size: clamp(15rem, 68vw, 22rem);
+  overflow: clip;
+}
+
+.rr-template-preview .rr-summary-page {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+}
+
+.rr-template-preview .rr-summary-page canvas {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: contain;
+}
+
+@media (min-width: 720px) {
+  .modal.rr-template-modal:has(.rr-template-preview) { width: min(66rem, calc(100% - 1.25rem)); }
+  .rr-template-layout:has(> .rr-template-preview) {
+    grid-template-columns: minmax(0, 1fr) minmax(18rem, 44%);
+    column-gap: clamp(24px, 4vw, 36px);
+  }
+  .rr-template-preview {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+    align-self: stretch;
+    margin-block-start: 0;
+  }
+  .rr-template-preview .rr-summary-thumbnail {
+    flex: 1;
+    min-block-size: 16rem;
+  }
+}
 
 .rr-template-status {
   display: flex;
@@ -594,14 +655,22 @@ details.rr-setup-disclosure > div { padding: .25rem .75rem .65rem; }
   padding: 0;
 }
 
-.rr-template-status li {
+.rr-template-status button {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 6px 9px;
+  padding: 5px 8px;
+  border: 1px solid transparent;
   background: var(--rr-tinted);
+  color: var(--rr-ink);
   border-radius: var(--radius-control);
   font-size: .82rem;
+}
+
+.rr-template-status button:enabled:hover,
+.rr-template-status button[aria-expanded='true'] {
+  border-color: var(--rr-accent);
+  background: var(--rr-soft);
 }
 
 .rr-setup-feedback {
@@ -735,12 +804,11 @@ details.rr-setup-disclosure > div { padding: .25rem .75rem .65rem; }
   text-decoration: none;
 }
 
-.rr-button:hover:not(:disabled, .rr-button--disabled) {
+.rr-button:hover:not(:disabled) {
   filter: brightness(.95);
 }
 
-.rr-button:disabled,
-.rr-button--disabled {
+.rr-button:disabled {
   cursor: not-allowed;
   opacity: .58;
 }
@@ -769,25 +837,6 @@ details.rr-setup-disclosure > div { padding: .25rem .75rem .65rem; }
   text-underline-offset: .15em;
 }
 
-.rr-upload {
-  position: relative;
-}
-
-.rr-upload input {
-  cursor: inherit;
-  height: 100%;
-  inset: 0;
-  opacity: 0;
-  padding: 0;
-  position: absolute;
-  width: 100%;
-}
-
-:root:not([data-pointer-focus]) .rr-upload:has(input:focus-visible) {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
-}
-
 .rr-page .rr-form label:not(.rr-checkbox, .picker-label) {
   color: var(--rr-ink);
   display: grid;
@@ -807,21 +856,6 @@ details.rr-setup-disclosure > div { padding: .25rem .75rem .65rem; }
   width: 100%;
 }
 
-.rr-page input[type='file'] {
-  max-width: 100%;
-}
-
-.rr-page input[type='file']::file-selector-button {
-  background: var(--rr-soft);
-  border: 0;
-  border-radius: var(--radius-small);
-  color: var(--rr-accent);
-  cursor: pointer;
-  font: inherit;
-  margin-right: 7px;
-  padding: 4px 7px;
-}
-
 .rr-search {
   align-items: center;
   background: var(--rr-tinted);
@@ -839,6 +873,42 @@ details.rr-setup-disclosure > div { padding: .25rem .75rem .65rem; }
   padding-inline: 0;
   width: 100%;
 }
+
+.rr-staff-heading {
+  flex-wrap: wrap;
+  align-items: flex-end;
+}
+
+.rr-staff-year {
+  flex: 0 1 13rem;
+  margin-inline-start: auto;
+}
+
+.rr-staff-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.rr-staff-filters > .picker-field { flex: 1 1 12rem; }
+.rr-staff-filters > .picker-field:first-child { flex-basis: 18rem; }
+.rr-staff-table { min-width: 44rem; }
+.rr-staff-table tbody :is(th, td) { vertical-align: middle; }
+.rr-staff-table tbody th { color: var(--rr-ink); font-size: .85rem; }
+.rr-staff-empty {
+  display: grid;
+  place-items: center;
+  min-block-size: 10rem;
+  padding: 1rem;
+  color: var(--rr-muted);
+  text-align: center;
+}
+.rr-staff-table ul { display: grid; gap: .45rem; list-style: none; padding: 0; margin: 0; }
+.rr-staff-name { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.rr-staff-actions.icon-button { border: 0; background: transparent; width: 32px; min-height: 32px; }
+.rr-staff-actions.icon-button:hover:not(:disabled) { background: var(--rr-tinted); }
+.rr-staff-danger { color: var(--error); }
+.rr-badge.rr-staff-active { background: var(--rr-success-soft); color: var(--rr-success); }
 
 .rr-table-scroll {
   max-height: 34rem;
@@ -891,6 +961,8 @@ details.rr-setup-disclosure > div { padding: .25rem .75rem .65rem; }
   padding: 9px 8px;
   text-align: left;
 }
+
+.rr-staff-table thead th { text-align: center; vertical-align: middle; }
 
 .rr-table th {
   background: var(--rr-surface);
@@ -1351,7 +1423,7 @@ details.rr-setup-disclosure > div { padding: .25rem .75rem .65rem; }
     overscroll-behavior: contain;
   }
 
-  .workspace[data-view='records'] .rr-page--roster .rr-roster-layout--selected {
+  .workspace:is([data-view='records'], [data-view='monitoring']) .rr-page--roster .rr-roster-layout--selected {
     grid-template-rows: minmax(9rem, 1fr) minmax(14rem, 1.4fr);
   }
 

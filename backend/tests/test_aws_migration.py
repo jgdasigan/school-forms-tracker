@@ -102,3 +102,17 @@ def test_migration_preserves_access_ids_records_and_private_files(snapshot):
 def test_migration_requires_matching_cognito_role(snapshot):
     with snapshot.connect() as connection, pytest.raises(migration_script.MigrationConflict, match="matching group"):
         migration_script.build_migration(connection, {"staff@example.test": ("wrong-role", "registrar")})
+
+
+def test_migration_preserves_deleted_staff_audit_history_without_a_cognito_account(snapshot):
+    with Session(snapshot) as db:
+        db.get(User, 1).is_deleted = True
+        db.get(academic.Section, 3).adviser_id = None
+        db.get(releases.ReleaseEvent, 17).staff_name = "Teacher"
+        db.commit()
+    with snapshot.connect() as connection:
+        migration = migration_script.build_migration(connection, {})
+    key = migration_script.release.timeline_key(11, 17)
+    event = migration.items[key["pk"], key["sk"]]
+    assert event["staff_id"] == "deleted-local-staff:1"
+    assert event["staff_name"] == "Teacher"

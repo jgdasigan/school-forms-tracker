@@ -595,12 +595,13 @@ def enrollment_detail(db: Session, enrollment: Enrollment) -> dict:
     }
 
 
-def student_history(db: Session, lrn: str) -> list[dict]:
-    records = db.scalars(
-        select(Enrollment).join(SchoolYear, Enrollment.year_id == SchoolYear.id)
-        .where(Enrollment.lrn == lrn, Enrollment.locked.is_(True)).order_by(SchoolYear.start_year)
-    ).all()
-    return [enrollment_detail(db, record) for record in records]
+def student_history(db: Session, lrn: str, *, adviser_id: int | None = None) -> list[dict]:
+    records = select(Enrollment).join(SchoolYear, Enrollment.year_id == SchoolYear.id).where(
+        Enrollment.lrn == lrn, Enrollment.locked.is_(True),
+    )
+    if adviser_id is not None:
+        records = records.join(Section, Enrollment.section_id == Section.id).where(Section.adviser_id == adviser_id)
+    return [enrollment_detail(db, record) for record in db.scalars(records.order_by(SchoolYear.start_year))]
 
 
 def _class_records(db: Session, section_id: int):
@@ -670,7 +671,7 @@ def create_section(data: SectionCreate, _user: Registrar, db: Db):
 def _validate_adviser(db: Session, adviser_id: int | None):
     if adviser_id is not None:
         adviser = db.get(User, adviser_id)
-        if adviser is None or adviser.role != "adviser":
+        if adviser is None or adviser.is_deleted or adviser.role != "adviser":
             raise HTTPException(422, "Assign a staff account with the adviser role.")
 
 

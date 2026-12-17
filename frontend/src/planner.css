@@ -339,7 +339,7 @@
 .planner-agenda-entry, .planner-preview-task { color: var(--planner-text); }
 .planner-preview-task {
   width: 100%; gap: .22rem; padding: .7rem .8rem; padding-inline-start: 1.05rem;
-  border-radius: var(--radius-panel); text-align: start;
+  text-align: start;
 }
 .planner-agenda-entry:hover .planner-agenda-card,
 .planner-preview-task:hover { background: color-mix(in srgb, var(--planner-tint) 78%, var(--planner-paper)); }

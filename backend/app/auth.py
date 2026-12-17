@@ -1,25 +1,26 @@
 import hashlib
 import os
 import secrets
+from collections import defaultdict
 from datetime import datetime, timedelta, timezone
-from typing import Annotated, Literal
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pwdlib import PasswordHash
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, StringConstraints
-from sqlalchemy import ForeignKey, String, delete, select, update
+from sqlalchemy import ForeignKey, String, delete, false, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from .db import Base, engine, get_db
+from .staff_domain import Role, StaffDirectoryEntry, StaffInvitation, StaffInvitationResult, StaffSection
 
 router = APIRouter(tags=["staff"])
 passwords = PasswordHash.recommended()
 unused_password_hash = passwords.hash(secrets.token_urlsafe(32))
 bearer = HTTPBearer(auto_error=False)
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
-Role = Literal["registrar", "adviser"]
 
 
 class User(Base):
@@ -30,6 +31,8 @@ class User(Base):
     email: Mapped[str] = mapped_column(String(254), unique=True)
     password_hash: Mapped[str] = mapped_column(String(255))
     role: Mapped[str] = mapped_column(String(16))
+    has_signed_in: Mapped[bool] = mapped_column(default=False, server_default=false())
+    is_deleted: Mapped[bool] = mapped_column(default=False, server_default=false())
 
 
 class StaffSession(Base):
@@ -85,6 +88,7 @@ def current_user(
             .where(
                 StaffSession.token_digest == token_digest(credentials.credentials),
                 StaffSession.expires_at > epoch(),
+                User.is_deleted.is_(False),
             )
         )
         if user:
@@ -105,8 +109,11 @@ def create_staff(db: Session, data: StaffCreate) -> User:
         name=data.name, email=data.email.lower(), role=data.role,
         password_hash=passwords.hash(data.password),
     )
-    db.add(user)
     try:
+        # A re-created account needs a new identity so audit entries still refer to the original account.
+        db.execute(update(User).where(User.email == user.email, User.is_deleted.is_(True))
+                   .values(email=f"deleted-{secrets.token_hex(16)}@accounts.invalid"))
+        db.add(user)
         if data.section_id is not None:
             from .academic import Section
 
@@ -152,7 +159,7 @@ def bootstrap_registrar() -> None:
 
 @router.post("/auth/login", response_model=LoginResult)
 def login(data: Login, db: Annotated[Session, Depends(get_db)]):
-    user = db.scalar(select(User).where(User.email == data.email.lower()))
+    user = db.scalar(select(User).where(User.email == data.email.lower(), User.is_deleted.is_(False)))
     if not passwords.verify(data.password, user.password_hash if user else unused_password_hash) or not user:
         raise HTTPException(401, "Email or password is incorrect.")
     token = secrets.token_urlsafe(32)
@@ -162,6 +169,8 @@ def login(data: Login, db: Annotated[Session, Depends(get_db)]):
         token_digest=token_digest(token), user_id=user.id,
         expires_at=now + int(timedelta(hours=8).total_seconds()),
     ))
+    if not user.has_signed_in:
+        user.has_signed_in = True
     db.commit()
     return {"token": token, "user": user}
 
@@ -182,9 +191,13 @@ def profile(user: Annotated[User, Depends(current_user)]):
     return user
 
 
+def _staff_accounts(db: Session):
+    return db.scalars(select(User).where(User.is_deleted.is_(False)).order_by(User.name, User.id)).all()
+
+
 @router.get("/staff", response_model=list[StaffView])
 def staff(_user: Annotated[User, Depends(require_registrar)], db: Annotated[Session, Depends(get_db)]):
-    return db.scalars(select(User).order_by(User.name, User.id)).all()
+    return _staff_accounts(db)
 
 
 @router.post("/staff", response_model=StaffView, status_code=201)
@@ -194,3 +207,58 @@ def add_staff(
     db: Annotated[Session, Depends(get_db)],
 ):
     return create_staff(db, data)
+
+
+@router.post("/staff/invitations", response_model=StaffInvitationResult, status_code=201)
+def create_local_invitation(
+    data: StaffInvitation,
+    _user: Annotated[User, Depends(require_registrar)],
+    db: Annotated[Session, Depends(get_db)],
+):
+    password = secrets.token_urlsafe(24)
+    create_staff(db, StaffCreate(
+        name=data.name, email=data.email, role=data.role, section_id=data.section_id, password=password,
+    ))
+    return StaffInvitationResult(invitation_sent=False, local_password=password)
+
+
+@router.get("/staff/directory", response_model=list[StaffDirectoryEntry])
+def staff_directory(
+    _user: Annotated[User, Depends(require_registrar)],
+    db: Annotated[Session, Depends(get_db)],
+):
+    from .academic import Section
+
+    sections = defaultdict(list)
+    assigned = select(Section).where(Section.adviser_id.is_not(None)).order_by(
+        Section.grade_level, Section.year_id.desc(), Section.name,
+    )
+    for section in db.scalars(assigned):
+        sections[section.adviser_id].append(StaffSection.model_validate(section, from_attributes=True))
+    return [
+        StaffDirectoryEntry(
+            id=user.id, name=user.name, email=user.email, role=user.role,
+            status="active" if user.has_signed_in else "pending", sections=sections[user.id],
+        )
+        for user in _staff_accounts(db)
+    ]
+
+
+@router.delete("/staff/{id}", status_code=204)
+def delete_staff(
+    id: int,
+    actor: Annotated[User, Depends(require_registrar)],
+    db: Annotated[Session, Depends(get_db)],
+):
+    from .academic import Section
+
+    if id == actor.id:
+        raise HTTPException(409, "You cannot delete your own account.")
+    deleted = db.scalar(update(User).where(User.id == id, User.is_deleted.is_(False))
+                        .values(is_deleted=True).returning(User.id))
+    if deleted is None:
+        raise HTTPException(404, "Staff account not found.")
+    db.execute(update(Section).where(Section.adviser_id == id).values(adviser_id=None))
+    db.execute(delete(StaffSession).where(StaffSession.user_id == id))
+    db.commit()
+    return Response(status_code=204)

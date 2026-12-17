@@ -1,14 +1,17 @@
 from collections.abc import Iterable, Iterator
 from datetime import date
 from hashlib import sha256
-from time import time
+from logging import getLogger
+from random import uniform
+from time import sleep, time
 from uuid import uuid4
 
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import HTTPException
 
 from . import aws_workspace
 from .attendance import attendance_summary
+from .aws_errors import CAPACITY_CANCELLATIONS, cancellation_reasons
 
 # Native years are aws_workspace.year_key items. The active year is a separate pointer.
 # AcademicStore exposes sections, students, rosters, enrollment details, locked history
@@ -21,16 +24,20 @@ CONTROL = ("ACADEMIC#CONTROL", "WRITER")
 SECTION_PREFIX = "SECTION#"
 ROSTER_PREFIX = "ENROLLMENT#"
 YEAR_PREFIX = "YEAR#"
+ENROLLMENT_PARTITION_PREFIX = "ACADEMIC#ENROLLMENT#"
 TERM_PREFIX = "TERM#"
 ATTENDANCE_PREFIX = "ATTENDANCE#"
 MONTH_PREFIX = "MONTH#"
 WORKBOOK_PREFIX = "WORKBOOK#"
+WORKBOOK_BUNDLE = "WORKBOOK-DATA"
+WORKBOOK_ENTRY_PREFIXES = (TERM_PREFIX, WORKBOOK_PREFIX)
 FINAL_PREFIX = "FINAL#"
 PROVISIONAL_PREFIX = "PROVISIONAL#"
 PROFILE_COLUMNS = ("first_name", "middle_name", "last_name", "extension_name", "birth_date", "sex")
 TRANSACTION_PAGE = 99
 WRITER_LEASE_SECONDS = 30
 MAX_RECORD_ID = 2**53 - 1
+logger = getLogger(__name__)
 
 
 def section_key(section_id: int) -> Key:
@@ -42,12 +49,16 @@ def section_name_key(year_id: int, grade: int, name: str) -> Key:
     return SECTIONS, f"NAME#{year_id}#{grade}#{digest}"
 
 
+def section_partition(section_id: int) -> str:
+    return f"ACADEMIC#SECTION#{section_id}"
+
+
 def signatories_key(section_id: int) -> Key:
-    return f"ACADEMIC#SECTION#{section_id}", "SF9"
+    return section_partition(section_id), "SF9"
 
 
 def roster_key(section_id: int, enrollment_id: int) -> Key:
-    return f"ACADEMIC#SECTION#{section_id}", f"{ROSTER_PREFIX}{enrollment_id}"
+    return section_partition(section_id), f"{ROSTER_PREFIX}{enrollment_id}"
 
 
 def student_key(lrn: str) -> Key:
@@ -59,7 +70,7 @@ def student_year_key(lrn: str, year_id: int) -> Key:
 
 
 def enrollment_key(enrollment_id: int) -> Key:
-    return f"ACADEMIC#ENROLLMENT#{enrollment_id}", "RECORD"
+    return f"{ENROLLMENT_PARTITION_PREFIX}{enrollment_id}", "RECORD"
 
 
 def term_grade_key(enrollment_id: int, term: int, subject_key: str) -> Key:
@@ -121,6 +132,11 @@ def _write_conflict() -> HTTPException:
     return HTTPException(409, "Records changed or conflict with existing data. Refresh and retry.")
 
 
+def _backoff(attempt: int) -> None:
+    delay = min(0.1 * 2**attempt, 0.8)
+    sleep(uniform(delay / 2, delay))
+
+
 class AcademicStore:
     def __init__(self, table=None):
         self.table = table if table is not None else aws_workspace.records_table()
@@ -133,14 +149,16 @@ class AcademicStore:
         items = {}
         for page in _pages(list(dict.fromkeys(keys)), 100):
             request = {self.table.name: {"Keys": [_key(key) for key in page], "ConsistentRead": True}}
-            for _ in range(8):
+            for attempt in range(8):
                 result = self.table.meta.client.batch_get_item(RequestItems=request)
                 items.update((_item_key(item), item) for item in result["Responses"].get(self.table.name, ()))
                 request = result.get("UnprocessedKeys", {})
                 if not request:
                     break
+                if attempt < 7:
+                    _backoff(attempt)
             else:
-                raise HTTPException(503, "Academic records are temporarily busy. Please retry.")
+                raise HTTPException(503, "Academic records are temporarily busy. Please retry.", headers={"Retry-After": "2"})
         return items
 
     def _value(self, item: dict) -> dict | None:
@@ -200,10 +218,16 @@ class AcademicStore:
     def _visible(staff: aws_workspace.StaffIdentity, section: dict) -> bool:
         return staff.role == "registrar" or section["adviser_id"] == staff.subject
 
-    def sections(self, staff: aws_workspace.StaffIdentity, year_id: int | None = None) -> list[dict]:
+    def sections(
+        self, staff: aws_workspace.StaffIdentity, year_id: int | None = None, *, ids: Iterable[int] | None = None,
+    ) -> list[dict]:
+        rows: Iterable[dict]
+        if ids is None:
+            rows = (row for _, row in self.query(SECTIONS, SECTION_PREFIX))
+        else:
+            rows = self.many(map(section_key, ids)).values()
         return sorted(
-            (row for _, row in self.query(SECTIONS, SECTION_PREFIX)
-             if (year_id is None or row["year_id"] == year_id) and self._visible(staff, row)),
+            (row for row in rows if (year_id is None or row["year_id"] == year_id) and self._visible(staff, row)),
             key=lambda row: (row["year_id"], row["grade_level"], row["name"].casefold()),
         )
 
@@ -226,20 +250,68 @@ class AcademicStore:
             key=lambda row: row["year_id"],
         )
 
-    def class_records(self, section_id: int) -> list[tuple[dict, dict]]:
-        rows = self.query(roster_key(section_id, 0)[0], ROSTER_PREFIX)
-        enrollments = self.many(enrollment_key(row["id"]) for _, row in rows).values()
+    def _records_for_roster(self, pointers: Iterable[dict]) -> list[tuple[dict, dict]]:
+        enrollments = self.many(enrollment_key(row["id"]) for row in pointers).values()
         students = self.many(student_key(record["lrn"]) for record in enrollments)
+        return [(record, students[student_key(record["lrn"])]) for record in enrollments]
+
+    def _roster_rows(self, section_id: int) -> Iterator[dict]:
+        for _, row in self.query(section_partition(section_id), ROSTER_PREFIX):
+            yield row
+
+    def class_records(self, section_id: int) -> list[tuple[dict, dict]]:
         return sorted(
-            ((record, students[student_key(record["lrn"])]) for record in enrollments),
+            self._records_for_roster(self._roster_rows(section_id)),
             key=lambda pair: (pair[1]["full_name"], pair[1]["lrn"]),
         )
+
+    def roster(self, section_id: int) -> list[dict]:
+        summaries, legacy = [], []
+        for row in self._roster_rows(section_id):
+            (summaries if "full_name" in row else legacy).append(row)
+        summaries.extend(enrollment_summary(record, student) for record, student in self._records_for_roster(legacy))
+        return sorted(summaries, key=lambda row: (row["full_name"], row["lrn"]))
+
+    def roster_learner(self, section: dict, lrn: str) -> dict | None:
+        enrollment = self.get(student_year_key(lrn, section["year_id"]))
+        row = self.get(roster_key(section["id"], enrollment["id"])) if enrollment else None
+        if row and "full_name" not in row:
+            records = self._records_for_roster([row])
+            if not records or records[0][0]["section_id"] != section["id"]:
+                return None
+            return enrollment_summary(*records[0])
+        return row
+
+    def backfill_roster(self, section_id: int, *, apply: bool = False) -> int:
+        mutation = self.begin() if apply else None
+        legacy = [row for row in self._roster_rows(section_id) if "full_name" not in row]
+        if mutation and legacy:
+            records = self._records_for_roster(legacy)
+            if len(records) != len(legacy) or any(record["section_id"] != section_id for record, _ in records):
+                raise _write_conflict()
+            for record, student in records:
+                mutation.put(roster_key(section_id, record["id"]), enrollment_summary(record, student))
+            mutation.commit()
+        return len(legacy)
 
     def signatories(self, section_id: int) -> dict:
         return self.get(signatories_key(section_id)) or {}
 
     def enrollment_entries(self, enrollment_id: int, prefix: str = "") -> Iterator[tuple[Key, dict]]:
-        return self.query(enrollment_key(enrollment_id)[0], prefix)
+        partition = enrollment_key(enrollment_id)[0]
+        if prefix and not any(prefix.startswith(kind) or kind.startswith(prefix) for kind in WORKBOOK_ENTRY_PREFIXES):
+            yield from self.query(partition, prefix)
+            return
+        bundle_key = (partition, WORKBOOK_BUNDLE)
+        if prefix:
+            bundle = self.get(bundle_key) or {}
+            entries = dict(self.query(partition, prefix))
+        else:
+            entries = dict(self.query(partition))
+            bundle = entries.pop(bundle_key, {})
+        # A newer workbook replaces only the matching entries; other legacy grades stay visible.
+        entries.update(((partition, key), value) for key, value in bundle.items() if key.startswith(prefix))
+        yield from ((key, value) for key, value in sorted(entries.items()) if value is not None)
 
     def enrollment_detail(self, record: dict, *, student: dict | None = None, section: dict | None = None) -> dict:
         from .aws_academic_domain import student_age
@@ -277,10 +349,18 @@ class AcademicStore:
             "next_section_id": next_record["section_id"] if next_record else None,
         }
 
-    def student_history(self, lrn: str) -> list[dict]:
+    def student_history(self, lrn: str, *, staff: aws_workspace.StaffIdentity | None = None) -> list[dict]:
         records = [record for record in self.enrollments_for_lrn(lrn) if record["locked"]]
+        sections = {}
+        if staff is not None and staff.role == "adviser":
+            section_ids = (record["section_id"] for record in records)
+            sections = {section["id"]: section for section in self.sections(staff, ids=section_ids)}
+            records = [record for record in records if record["section_id"] in sections]
         student = self.student(lrn) if records else None
-        return [self.enrollment_detail(record, student=student) for record in records]
+        return [
+            self.enrollment_detail(record, student=student, section=sections.get(record["section_id"]))
+            for record in records
+        ]
 
     def begin(self) -> "AcademicMutation":
         control = self._raw(CONTROL) or {}
@@ -293,9 +373,16 @@ class AcademicMutation:
         self.store = store
         self.revision = revision
         self.changes: dict[Key, dict | None] = {}
+        self.renamed_students: set[str] = set()
 
     def put(self, key: Key, value: dict | None) -> None:
         self.changes[key] = value
+
+    def update_student(self, previous: dict, updated: dict) -> None:
+        lrn = updated["lrn"]
+        self.put(student_key(lrn), updated)
+        if previous["full_name"] != updated["full_name"]:
+            self.renamed_students.add(lrn)
 
     def next_id(self, kind: str) -> int:
         key = ("ACADEMIC#COUNTERS", kind)
@@ -314,9 +401,7 @@ class AcademicMutation:
             "promotion_eligible": None, "next_enrollment_id": None,
         }
         self.put(enrollment_key(enrollment_id), record)
-        pointer = {"id": enrollment_id}
-        self.put(student_year_key(lrn, section["year_id"]), pointer)
-        self.put(roster_key(section["id"], enrollment_id), pointer)
+        self.put(student_year_key(lrn, section["year_id"]), {"id": enrollment_id})
         return record
 
     def _op(self, action: str, **fields) -> dict:
@@ -326,14 +411,20 @@ class AcademicMutation:
         return self._op("Put", Item={**_key(key), **values}, **conditions)
 
     def _transact(self, actions: list[dict]) -> None:
-        try:
-            self.store.table.meta.client.transact_write_items(TransactItems=actions)
-        except ClientError as error:
-            if error.response["Error"]["Code"] == "TransactionCanceledException":
-                reasons = {reason.get("Code") for reason in error.response.get("CancellationReasons", ())} - {"None"}
+        request_token = uuid4().hex
+        last_attempt = 4
+        for attempt in range(last_attempt + 1):
+            try:
+                self.store.table.meta.client.transact_write_items(TransactItems=actions, ClientRequestToken=request_token)
+                return
+            except ClientError as error:
+                reasons = cancellation_reasons(error)
                 if reasons and reasons <= {"ConditionalCheckFailed", "TransactionConflict"}:
                     raise _write_conflict() from error
-            raise
+                # The SDK retries throttled requests, but not capacity failures inside a canceled transaction.
+                if not reasons or not reasons <= CAPACITY_CANCELLATIONS or attempt == last_attempt:
+                    raise
+                _backoff(attempt)
 
     def _available(self) -> dict:
         return {
@@ -342,21 +433,66 @@ class AcademicMutation:
             "ExpressionAttributeValues": {":revision": self.revision, ":now": int(time())},
         }
 
-    def commit(self) -> None:
-        if not self.changes:
+    def _workbook_changes(self, pack_workbook: bool) -> dict[Key, dict | None]:
+        grouped: dict[Key, dict[str, dict | None]] = {}
+        for (partition, key), value in self.changes.items():
+            if key.startswith(WORKBOOK_ENTRY_PREFIXES):
+                grouped.setdefault((partition, WORKBOOK_BUNDLE), {})[key] = value
+        if not grouped:
+            return self.changes
+
+        changes = self.changes.copy()
+        stored = self.store.many(grouped)
+        for bundle_key, edits in grouped.items():
+            previous = stored.get(bundle_key, {})
+            if pack_workbook:
+                # Whole-class imports otherwise spend a transaction write on every subject and month.
+                bundle = previous | edits
+                for key in edits:
+                    del changes[bundle_key[0], key]
+            else:
+                # Manual edits and single-term imports still write individual rows. Unshadow them atomically.
+                bundle = {key: value for key, value in previous.items() if key not in edits}
+            if bundle != previous:
+                changes[bundle_key] = bundle or None
+        return changes
+
+    def _roster_projections(self, changes: dict[Key, dict | None]) -> dict[Key, dict]:
+        affected = {
+            record["id"]: record for (partition, sort_key), record in changes.items()
+            if record is not None and partition.startswith(ENROLLMENT_PARTITION_PREFIX) and sort_key == "RECORD"
+        }
+        for lrn in self.renamed_students:
+            for record in self.store.enrollments_for_lrn(lrn):
+                affected.setdefault(record["id"], record)
+        keys = {student_key(record["lrn"]) for record in affected.values()}
+        students = self.store.many(keys - changes.keys())
+        for key in keys & changes.keys():
+            if (student := changes[key]) is not None:
+                students[key] = student
+        # Publish the visible summary in the same commit as the enrollment or name change.
+        return {
+            roster_key(record["section_id"], record["id"]): enrollment_summary(record, students[student_key(record["lrn"])])
+            for record in affected.values()
+        }
+
+    def commit(self, *, pack_workbook: bool = False) -> None:
+        changes = self._workbook_changes(pack_workbook)
+        changes = changes | self._roster_projections(changes)
+        if not changes:
             return
         next_revision = {"revision": self.revision + 1}
-        if len(self.changes) <= TRANSACTION_PAGE:
+        if len(changes) <= TRANSACTION_PAGE:
             writes = [
                 self._put(key, {"data": value}) if value is not None else self._op("Delete", Key=_key(key))
-                for key, value in self.changes.items()
+                for key, value in changes.items()
             ]
             self._transact([self._put(CONTROL, next_revision, **self._available()), *writes])
         else:
-            self._commit_large(next_revision)
+            self._commit_large(changes, next_revision)
         self.store._commits.clear()
 
-    def _commit_large(self, next_revision: dict) -> None:
+    def _commit_large(self, changes: dict[Key, dict | None], next_revision: dict) -> None:
         # Uploads can exceed DynamoDB's transaction item limit. Stage each page under a
         # fenced writer lease and publish one marker only after every page is durable.
         # Readers see the prior data until publication, even if a Lambda invocation dies.
@@ -364,14 +500,25 @@ class AcademicMutation:
         claimed = {"revision": self.revision, "writer": transaction, "expires_at": int(time()) + WRITER_LEASE_SECONDS}
         owner = {"ConditionExpression": "writer = :writer", "ExpressionAttributeValues": {":writer": transaction}}
         self._transact([self._put(CONTROL, claimed, **self._available())])
-        for page in _pages(list(self.changes), TRANSACTION_PAGE):
-            current = self.store.many(page)
+        try:
+            for page in _pages(list(changes), TRANSACTION_PAGE):
+                current = self.store.many(page)
+                self._transact([
+                    self._op("ConditionCheck", Key=_key(CONTROL), **owner),
+                    *(self._put(key, {"data": current.get(key), "pending": changes[key], "transaction": transaction})
+                      for key in page),
+                ])
             self._transact([
-                self._op("ConditionCheck", Key=_key(CONTROL), **owner),
-                *(self._put(key, {"data": current.get(key), "pending": self.changes[key], "transaction": transaction})
-                  for key in page),
+                self._put(CONTROL, next_revision, **owner),
+                self._put(("ACADEMIC#COMMITS", transaction), {}, ConditionExpression="attribute_not_exists(pk)"),
             ])
-        self._transact([
-            self._put(CONTROL, next_revision, **owner),
-            self._put(("ACADEMIC#COMMITS", transaction), {}, ConditionExpression="attribute_not_exists(pk)"),
-        ])
+        except Exception:
+            # Unpublished pages still expose the prior data. Release only this writer so a retry can start immediately.
+            try:
+                self.store.table.update_item(Key=_key(CONTROL), UpdateExpression="REMOVE writer, expires_at", **owner)
+            except ClientError as error:
+                if error.response["Error"]["Code"] != "ConditionalCheckFailedException":
+                    logger.warning("Could not release the academic writer lease: %s", error.response["Error"]["Code"])
+            except BotoCoreError as error:
+                logger.warning("Could not release the academic writer lease: %s", type(error).__name__)
+            raise

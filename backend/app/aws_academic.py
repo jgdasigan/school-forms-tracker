@@ -89,7 +89,7 @@ def assign_adviser(id: int, data: SectionAssignment, user: Registrar, store: Sto
 @router.get("/sections/{id}/students")
 def section_students(id: int, user: Staff, store: Store):
     store.section_for(user, id)
-    return [enrollment_summary(record, student) for record, student in store.class_records(id)]
+    return store.roster(id)
 
 
 @router.post("/sections/{id}/students/lookup")
@@ -98,57 +98,53 @@ def lookup_section_learner(id: int, data: LearnerLookup, user: Staff, store: Sto
     if re.fullmatch(r"[0-9]+", data.query):
         if len(data.query) != 12:
             return SectionLookupResult()
-        reference = store.get(student_year_key(data.query, section["year_id"]))
-        record = store.enrollment(reference["id"]) if reference else None
-        if record and record["section_id"] == id and (student := store.student(data.query)):
-            return SectionLookupResult(learner=SectionLearnerMatch(
-                id=record["id"], lrn=student["lrn"], full_name=student["full_name"],
-            ))
-        return SectionLookupResult()
+        learner = store.roster_learner(section, data.query)
+        return SectionLookupResult(learner=SectionLearnerMatch.model_validate(learner) if learner else None)
     words = learner_name_words(data.query)
     if not words:
         return SectionLookupResult()
     exact, partial = [], []
-    for record, student in store.class_records(id):
-        name_words = learner_name_words(student["full_name"])
-        match = SectionLearnerMatch(id=record["id"], lrn=student["lrn"], full_name=student["full_name"])
+    for learner in store.roster(id):
+        name_words = learner_name_words(learner["full_name"])
         if words == name_words:
-            exact.append(match)
+            exact.append(learner)
         elif all(any(part.startswith(word) for part in name_words) for word in words):
-            partial.append(match)
+            partial.append(learner)
     matches = exact or partial
-    return SectionLookupResult(ambiguous=len(matches) > 1, learner=matches[0] if len(matches) == 1 else None)
+    return SectionLookupResult(
+        ambiguous=len(matches) > 1,
+        learner=SectionLearnerMatch.model_validate(matches[0]) if len(matches) == 1 else None,
+    )
 
 
 @router.post("/students/lookup")
 def lookup_learners(data: LearnerLookup, user: Staff, store: Store):
     latest = {}
-    visible = {section["id"]: section for section in store.sections(user)}
     if re.fullmatch(r"[0-9]{12}", data.query):
-        student = store.student(data.query)
-        if student:
-            for record in store.enrollments_for_lrn(data.query):
-                if record["section_id"] in visible:
-                    latest[data.query] = (record, student)
+        records = store.enrollments_for_lrn(data.query)
+        visible = {section["id"]: section for section in store.sections(user, ids=(row["section_id"] for row in records))}
+        record = next((row for row in reversed(records) if row["section_id"] in visible), None)
+        if record and (student := store.student(data.query)):
+            latest[data.query] = enrollment_summary(record, student)
     else:
         words = data.query.casefold().replace(",", " ").split()
-        if words:
-            # Earliest sections come first; later visible enrollments replace them.
-            for section_id in visible:
-                for record, student in store.class_records(section_id):
-                    if all(word in student["full_name"].casefold() for word in words):
-                        latest[student["lrn"]] = (record, student)
-    candidates = sorted(latest.values(), key=lambda pair: (
-        pair[1]["full_name"], pair[0]["year_id"], visible[pair[0]["section_id"]]["grade_level"],
-        visible[pair[0]["section_id"]]["name"],
+        visible = {section["id"]: section for section in store.sections(user)} if words else {}
+        # Earliest sections come first; later visible enrollments replace them.
+        for section_id in visible:
+            for learner in store.roster(section_id):
+                name = learner["full_name"].casefold()
+                if all(word in name for word in words):
+                    latest[learner["lrn"]] = learner
+    candidates = sorted(latest.values(), key=lambda row: (
+        row["full_name"], row["year_id"], visible[row["section_id"]]["grade_level"], visible[row["section_id"]]["name"],
     ))
-    years = {year_id: _year(store, year_id)["name"] for year_id in {row["year_id"] for row, _ in candidates[:5]}}
+    years = {year_id: _year(store, year_id)["name"] for year_id in {row["year_id"] for row in candidates[:5]}}
     return {
         "learners": [{
-            "full_name": student["full_name"], "school_year": years[record["year_id"]],
-            "grade_level": visible[record["section_id"]]["grade_level"],
-            "section_name": visible[record["section_id"]]["name"], "locked": record["locked"],
-        } for record, student in candidates[:5]],
+            "full_name": row["full_name"], "school_year": years[row["year_id"]],
+            "grade_level": visible[row["section_id"]]["grade_level"],
+            "section_name": visible[row["section_id"]]["name"], "locked": row["locked"],
+        } for row in candidates[:5]],
         "has_more": len(candidates) > 5,
     }
 
@@ -353,7 +349,7 @@ def import_grade_workbook(
         return terms, attendance, read_sf9_signatories(workbook)
 
     terms, attendance, signatories = read_workbook(file, parse)
-    results, workbook_count = save_term_imports(store, mutation, id, terms, signatories, attendance)
+    results, workbook_count = save_term_imports(store, mutation, id, terms, signatories, attendance, pack_workbook=True)
     return {"terms": results} | ({"workbook_attendance": workbook_count} if workbook_count else {})
 
 

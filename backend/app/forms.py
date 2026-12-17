@@ -89,9 +89,7 @@ def template_status(db: Database, _user: Staff):
 
 
 @router.get("/templates/{form_type}/preview", response_class=PdfResponse, response_model=None)
-def preview_template(form_type: FormType, db: Database, user: Staff):
-    if form_type == "sf10":
-        require_registrar(user)
+def preview_template(form_type: FormType, db: Database, _user: Staff):
     template = get_template(db, form_type)
     return PdfResponse(
         template.pdf,
@@ -151,13 +149,15 @@ def _section_signatories(db: Session, section_id: int, adviser_id: int | None) -
 
 
 @router.get("/sf10/{lrn}", response_class=PdfResponse, response_model=None)
-def download_sf10(lrn: LearnerReference, db: Database, _user: Registrar):
-    return sf10_document(db, lrn)
+def download_sf10(lrn: LearnerReference, db: Database, user: Staff):
+    return sf10_document(db, lrn, adviser_id=user.id if user.role == "adviser" else None)
 
 
-def sf10_document(db: Session, lrn: str, *, review_year: str | None = None) -> Response:
-    history = academic.student_history(db, lrn)
+def sf10_document(db: Session, lrn: str, *, review_year: str | None = None, adviser_id: int | None = None) -> Response:
+    history = academic.student_history(db, lrn, adviser_id=adviser_id)
     if not history:
+        if adviser_id is not None:
+            raise HTTPException(404, "No locked academic history is available in your assigned sections.")
         enrollment, year = academic.Enrollment, academic.SchoolYear
         review = select(enrollment.id).join(year, year.id == enrollment.year_id).where(
             enrollment.lrn == lrn, enrollment.locked.is_(False),
@@ -176,8 +176,6 @@ def sf10_document(db: Session, lrn: str, *, review_year: str | None = None) -> R
 
 @router.get("/{form_type}/sections/{section_id}", response_class=PdfResponse, response_model=None)
 def download_section(form_type: FormType, section_id: RecordId, db: Database, user: Staff):
-    if form_type == "sf10":
-        require_registrar(user)
     section = academic._section_for_user(db, user, section_id)
     template = get_template(db, form_type)
     enrollment = academic.Enrollment
@@ -196,9 +194,12 @@ def download_section(form_type: FormType, section_id: RecordId, db: Database, us
         signatories = _section_signatories(db, section_id, section.adviser_id)
         records = [sf9_record_view(academic.enrollment_detail(db, row), signatories) for row in rows]
     else:
-        histories = [academic.student_history(db, row.lrn) for row in rows]
+        adviser_id = user.id if user.role == "adviser" else None
+        histories = [academic.student_history(db, row.lrn, adviser_id=adviser_id) for row in rows]
         missing = sum(not history for history in histories)
         if missing:
+            if adviser_id is not None:
+                raise HTTPException(409, f"{missing} section learner(s) have no locked history in your assigned sections. Ask a registrar to review their records.")
             raise HTTPException(409, f"{missing} section learner(s) have no locked academic history. Lock their records before downloading the batch.")
         records = [history_view(db, history, template) for history in histories]
     return pdf_download(template, records, f"SMART-{FORM_LABELS[form_type]}-section-{section_id}.pdf", form_type=form_type)

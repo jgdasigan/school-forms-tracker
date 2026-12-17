@@ -12,6 +12,7 @@ const links = {
   records: { label: 'Open Student Masterlist', to: '#/records' },
   grades: { label: 'Open Grade Management', to: '#/grades' },
   forms: { label: 'Open DepEd Forms', to: '#/forms' },
+  monitoring: { label: 'Open Student Record Monitoring', to: '#/monitoring' },
   promotion: { label: 'Open Promotion & Sectioning', to: '#/promotion' },
   releases: { label: 'Open SF10 Requests & Releases', to: '#/releases' },
   tasks: { label: 'Open Task Board', to: '#/tasks' },
@@ -23,7 +24,7 @@ export const smartPrompts = (role: User['role']) => [
   'Summarize class sections',
   'How do I generate an SF9?',
   learnerPrompt,
-  role === 'registrar' ? 'Show pending SF10 requests' : 'Show my upcoming tasks',
+  role === 'registrar' ? 'Show pending SF10 requests' : 'How do I monitor student records?',
 ]
 
 type Learner = { full_name: string; school_year: string; grade_level: number; section_name: string; locked: boolean }
@@ -77,7 +78,7 @@ export async function answerSmartQuestion(question: string, role: User['role'], 
   if (lookup || /^[0-9]{12}$/.test(text)) return findLearner(lookup ? (lookup[1] ?? '').trim() : text, signal)
 
   if (/\bsf10\b/i.test(text)) {
-    if (!admin) return { text: 'An Administrator manages SF10 permanent records, requests, and releases. Advisers can generate SF9 for their assigned sections.', links: [links.forms] }
+    if (!admin) return { text: 'In DepEd Form Generation, choose SF10 to download or print locked records from sections assigned to you. A registrar can generate the full history and manage release requests.', links: [links.forms] }
     if (/\b(?:show|list|check|pending|queue)\b/i.test(text) && /\b(?:requests?|pending|queue)\b/i.test(text)) {
       const pending = /\bpending\b/i.test(text)
       const requests = await api<{ ticket: string; status: string }[]>(`/requests?limit=5${pending ? '&status=Pending' : ''}`, { signal })
@@ -102,7 +103,7 @@ export async function answerSmartQuestion(question: string, role: User['role'], 
   if (/\b(?:sections?|classes|academic year|school year)\b/i.test(text) && !/\b(?:create|set up|activate|assign)\b/i.test(text)) {
     return summarizeSections(admin, signal)
   }
-  if (/\b(?:tasks?|deadlines?)\b/i.test(text)) {
+  if (admin && /\b(?:tasks?|deadlines?)\b/i.test(text)) {
     const { tasks } = await api<{ tasks: { title: string; due_date: string | null }[] }>('/planner/overview', { signal })
     return {
       title: 'Your next open tasks',
@@ -111,7 +112,11 @@ export async function answerSmartQuestion(question: string, role: User['role'], 
       links: [links.tasks],
     }
   }
-  if (/\bcalendar\b/i.test(text)) return { text: 'Use My Calendar to view recurring classes and events. To see a task deadline there, turn on its calendar option in Task Board.', links: [links.calendar] }
+  if (admin && /\bcalendar\b/i.test(text)) return { text: 'Use My Calendar to view recurring classes and events. To see a task deadline there, turn on its calendar option in Task Board.', links: [links.calendar] }
+  if (!admin && /\b(?:monitor(?:ing)?|student records)\b/i.test(text)) return {
+    text: 'Open Student Record Monitoring and select an assigned section and learner to review term submissions, grades, and attendance.',
+    links: [links.monitoring],
+  }
   if (/\b(?:promotion|lock|final grades)\b/i.test(text)) return admin
     ? { text: 'Open Promotion & Sectioning, review the learner’s final grades, and choose Lock final grades. Type “confirm” to lock the record before assigning the next section.', links: [links.promotion] }
     : { text: 'An Administrator reviews and locks final grades in Promotion & Sectioning. You can check your grade submissions in Grade Management.', links: [links.grades] }
@@ -127,5 +132,8 @@ export async function answerSmartQuestion(question: string, role: User['role'], 
     text: 'Use School Data Management to set up or activate an academic year, create sections, and assign advisers.',
     links: [links.setup],
   }
-  return { text: 'I can look up learners, summarize class sections, and help with grades, school forms, or your planner. Try one of these:', items: smartPrompts(role) }
+  return {
+    text: `I can look up learners, summarize class sections, and help with grades, school forms, or ${admin ? 'your planner' : 'student record monitoring'}. Try one of these:`,
+    items: smartPrompts(role),
+  }
 }

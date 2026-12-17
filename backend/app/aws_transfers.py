@@ -33,6 +33,7 @@ class UploadForm(BaseModel):
     upload_id: str
     url: str
     fields: dict[str, str]
+    expires_in: int
 
 
 @dataclass(frozen=True)
@@ -77,7 +78,14 @@ def create_upload(data: UploadRequest, staff: Staff):
         },
         ConditionExpression="attribute_not_exists(pk)",
     )
-    return UploadForm(upload_id=upload_id, **post)
+    return UploadForm(upload_id=upload_id, expires_in=TRANSFER_LIFETIME, **post)
+
+
+def _upload_unavailable() -> HTTPException:
+    return HTTPException(409, {
+        "code": "upload_unavailable",
+        "message": "The staged file is no longer available. Try again to upload it.",
+    })
 
 
 def read_staff_upload(staff: StaffIdentity, upload_id: str, purpose: UploadPurpose) -> StaffUpload:
@@ -86,9 +94,14 @@ def read_staff_upload(staff: StaffIdentity, upload_id: str, purpose: UploadPurpo
         raise HTTPException(422, "Choose and upload the file again.")
     item = records_table().get_item(Key=upload_key(staff, upload_id), ConsistentRead=True).get("Item")
     if not item or item["purpose"] != purpose or int(item["upload_expires_at"]) <= int(time.time()):
-        raise HTTPException(409, "The file upload is not available. Choose and upload the file again.")
+        raise _upload_unavailable()
     pending = PendingUpload(f"uploads/{upload_id}", item["content_type"], int(item["maximum_bytes"]))
-    checked = file_store().read_upload(pending)
+    try:
+        checked = file_store().read_upload(pending)
+    except HTTPException as error:
+        if error.status_code != 409:
+            raise
+        raise _upload_unavailable() from error
     if len(checked.data) != pending.maximum_bytes:
         raise HTTPException(422, "The uploaded file size does not match the selected file.")
     return StaffUpload(item["filename"], pending, checked)

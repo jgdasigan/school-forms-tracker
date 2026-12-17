@@ -211,6 +211,7 @@ small { font-size: .79rem; }
 .welcome-empty-copy { max-width: 405px; line-height: 1.5; color: var(--muted); font-size: .91rem; }
 .welcome-panel .button { margin-block-start: 24px; }
 .welcome-academic-year { color: light-dark(#515158, #cbc9cd); font-size: .78rem; line-height: 1.4; }
+.welcome-year-picker { margin-block-start: 12px; inline-size: min(100%, 14rem); }
 .welcome-art { position: relative; flex: 0 0 40%; min-width: 210px; height: 166px; }
 .orbit { position: absolute; inset: -35px 2% -34px 5%; border: 1px solid color-mix(in srgb, var(--accent), transparent 68%); border-radius: 50%; transform: rotate(-21deg); }
 .orbit-small { inset: -13px 15% -14px; }
@@ -250,6 +251,8 @@ small { font-size: .79rem; }
 .dashboard-request-row .tile-icon { width: 34px; height: 34px; }
 .dashboard-list { list-style: none; margin: .55rem 0 0; padding: 0; }
 .dashboard-list li { display: flex; align-items: center; gap: .6rem; border-bottom: 1px solid var(--line); padding: .6rem 0; }
+.dashboard-section-link { display: flex; align-items: center; gap: .6rem; width: 100%; color: var(--ink); }
+.dashboard-section-link:hover strong { color: var(--accent); }
 .dashboard-list .tile-icon { width: 34px; height: 34px; }
 .dashboard-list-copy { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .dashboard-list strong, .dashboard-list small { display: block; font-size: .83rem; }

@@ -26,6 +26,17 @@ variable "frontend_origins" {
   }
 }
 
+variable "dynamodb_billing_mode" {
+  description = "DynamoDB capacity mode. PAY_PER_REQUEST handles bursty workbook imports without fixed capacity."
+  type        = string
+  default     = "PROVISIONED"
+
+  validation {
+    condition     = contains(["PROVISIONED", "PAY_PER_REQUEST"], var.dynamodb_billing_mode)
+    error_message = "Use PROVISIONED or PAY_PER_REQUEST."
+  }
+}
+
 variable "dynamodb_read_capacity" {
   description = "Provisioned read capacity for the records table."
   type        = number
@@ -45,6 +56,23 @@ variable "dynamodb_write_capacity" {
   validation {
     condition     = var.dynamodb_write_capacity >= 1 && var.dynamodb_write_capacity <= 25 && floor(var.dynamodb_write_capacity) == var.dynamodb_write_capacity
     error_message = "Write capacity must be a whole number from 1 through 25."
+  }
+}
+
+variable "staff_route_throttle" {
+  description = "Per-route API Gateway token bucket for Cognito-protected workspace routes."
+  type = object({
+    rate  = number
+    burst = number
+  })
+  default = {
+    rate  = 20
+    burst = 40
+  }
+
+  validation {
+    condition     = var.staff_route_throttle.rate > 0 && var.staff_route_throttle.burst >= 1 && floor(var.staff_route_throttle.burst) == var.staff_route_throttle.burst
+    error_message = "Set a positive request rate and a positive whole-number burst limit."
   }
 }
 

@@ -1,3 +1,5 @@
+import { sendMultipart, type UploadProgressHandler } from './fileUpload'
+
 export type User = { id: number | string; name: string; email: string; role: 'registrar' | 'adviser' }
 export type LoginResult = { token: string; user: User }
 export const staffRoleLabels: Record<User['role'], string> = { registrar: 'Administrator', adviser: 'Adviser' }
@@ -49,7 +51,10 @@ function formatDetail(value: unknown): string {
   return ''
 }
 
-type UploadForm = { url: string; fields: Record<string, string>; upload_id: string }
+type ApiOptions = RequestInit & { onUploadProgress?: UploadProgressHandler }
+type UploadForm = { url: string; fields: Record<string, string>; upload_id: string; expires_in?: number }
+type UploadPurpose = 'lesson' | 'template' | 'spreadsheet'
+const stagedFiles = new WeakMap<File, { purpose: UploadPurpose; id: string; expiresAt: number }>()
 
 function transferUrl(value: unknown): string {
   if (typeof value !== 'string' || new URL(value).protocol !== 'https:') {
@@ -58,8 +63,8 @@ function transferUrl(value: unknown): string {
   return value
 }
 
-async function uploadFiles(path: string, body: FormData, signal?: AbortSignal | null) {
-  const purpose = path.startsWith('/planner/lessons/') ? 'lesson'
+async function uploadFiles(path: string, body: FormData, signal?: AbortSignal | null, onProgress?: UploadProgressHandler) {
+  const purpose: UploadPurpose = path.startsWith('/planner/lessons/') ? 'lesson'
     : path.startsWith('/forms/templates/') ? 'template' : 'spreadsheet'
   const rewritten = new FormData()
   for (const [field, value] of body) {
@@ -67,6 +72,12 @@ async function uploadFiles(path: string, body: FormData, signal?: AbortSignal | 
       rewritten.append(field, value)
       continue
     }
+    const staged = stagedFiles.get(value)
+    if (staged?.purpose === purpose && staged.expiresAt > Date.now()) {
+      rewritten.append(field, staged.id)
+      continue
+    }
+    const startedAt = Date.now()
     const form = await api<UploadForm>('/transfers', {
       method: 'POST', signal,
       body: JSON.stringify({ purpose, filename: value.name, content_type: value.type, size: value.size }),
@@ -74,17 +85,44 @@ async function uploadFiles(path: string, body: FormData, signal?: AbortSignal | 
     const upload = new FormData()
     for (const [name, entry] of Object.entries(form.fields)) upload.append(name, entry)
     upload.append('file', value)
-    const response = await fetch(transferUrl(form.url), {
-      method: 'POST', body: upload, signal, credentials: 'omit', redirect: 'error',
-    })
+    const url = transferUrl(form.url)
+    const response = onProgress
+      ? await sendMultipart(url, 'POST', upload, new Headers(), signal, onProgress)
+      : await fetch(url, { method: 'POST', body: upload, signal, credentials: 'omit', redirect: 'error' })
     if (!response.ok) throw new Error('The file upload failed. Choose the file and try again.')
+    if (form.expires_in) stagedFiles.set(value, {
+      purpose, id: form.upload_id, expiresAt: startedAt + form.expires_in * 1000,
+    })
     rewritten.append(field, form.upload_id)
   }
   return rewritten
 }
 
-async function request(path: string, options?: RequestInit) {
-  const headers = new Headers(options?.headers)
+function throttleDelay(header: string | null): number {
+  const fallback = 350 + Math.random() * 250
+  if (!header) return fallback
+  const delay = /^\d+$/.test(header) ? Number(header) * 1000 : Date.parse(header) - Date.now()
+  return Number.isNaN(delay) ? fallback : Math.max(0, delay)
+}
+
+function waitForRetry(delay: number, signal?: AbortSignal | null): Promise<void> {
+  return new Promise((resolve, reject) => {
+    signal?.throwIfAborted()
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', abort)
+      resolve()
+    }, delay)
+    function abort() {
+      clearTimeout(timer)
+      reject(signal?.reason)
+    }
+    signal?.addEventListener('abort', abort, { once: true })
+  })
+}
+
+async function request(path: string, options?: ApiOptions) {
+  const { onUploadProgress, ...init } = options ?? {}
+  const headers = new Headers(init.headers)
   const publicRoute = path.startsWith('/public/') || path === '/health'
   const cognitoSession = usesCognito && !publicRoute && !headers.has('Authorization')
   let sessionToken = !usesCognito && !headers.has('Authorization') ? token : null
@@ -97,31 +135,54 @@ async function request(path: string, options?: RequestInit) {
     }
   }
   if (sessionToken) headers.set('Authorization', `Bearer ${sessionToken}`)
-  let body = options?.body
-  if (usesCognito && body instanceof FormData && [...body.values()].some(value => typeof value !== 'string')) {
-    body = await uploadFiles(path, body, options?.signal)
+  let body = init.body
+  const multipart = body instanceof FormData ? body : undefined
+  const files = multipart ? [...multipart.values()].filter((value): value is File => typeof value !== 'string') : []
+  if (usesCognito && multipart && files.length) {
+    onUploadProgress?.({ phase: 'preparing' })
+    body = await uploadFiles(path, multipart, init.signal, onUploadProgress)
     headers.delete('Content-Type')
+    onUploadProgress?.({ phase: 'processing' })
   }
   if (typeof body === 'string' && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json')
   let response: Response
-  try {
-    response = await fetch(`${prefix}${path}`, { ...options, body, headers, cache: 'no-store' })
-  } catch (error) {
-    if (error instanceof DOMException && error.name === 'AbortError') throw error
-    throw new Error('SMART could not connect. Check your connection and try again.')
+  if (!usesCognito && multipart && files.length && onUploadProgress) {
+    headers.delete('Content-Type')
+    response = await sendMultipart(`${prefix}${path}`, init.method ?? 'POST', multipart, headers, init.signal,
+      onUploadProgress, () => onUploadProgress({ phase: 'processing' }))
+  } else {
+    try {
+      const requestInit = { ...init, body, headers, cache: 'no-store' as const }
+      const url = `${prefix}${path}`
+      response = await fetch(url, requestInit)
+      if (response.status === 429 && !publicRoute && headers.has('Authorization') && (init.method ?? 'GET').toUpperCase() === 'GET') {
+        const delay = throttleDelay(response.headers.get('Retry-After'))
+        if (delay <= 3000) {
+          await waitForRetry(delay, init.signal)
+          init.signal?.throwIfAborted()
+          response = await fetch(url, requestInit)
+        }
+      }
+    } catch (error) {
+      if (init.signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) throw error
+      throw new Error('SMART could not connect. Check your connection and try again.')
+    }
   }
   if (!response.ok) {
-    const body = await response.json().catch(() => null)
+    const payload = await response.json().catch(() => null)
+    if (payload?.detail?.code === 'upload_unavailable') files.forEach(file => stagedFiles.delete(file))
     if (response.status === 401 && (cognitoSession || (sessionToken && sessionToken === token && path !== '/auth/login'))) {
       if (!cognitoSession) setSession(null)
       window.dispatchEvent(new Event('rapid:session-expired'))
     }
-    throw new ApiError(response.status, body?.detail)
+    const fallback = response.status === 429 ? 'SMART is receiving too many requests. Wait a moment and try again.'
+      : response.status >= 500 ? 'SMART couldn’t confirm the request completed. Please try again.' : undefined
+    throw new ApiError(response.status, payload?.detail ?? fallback)
   }
   return response
 }
 
-export async function api<T>(path: string, options?: RequestInit): Promise<T> {
+export async function api<T>(path: string, options?: ApiOptions): Promise<T> {
   const response = await request(path, options)
   return response.status === 204 ? undefined as T : response.json() as Promise<T>
 }
