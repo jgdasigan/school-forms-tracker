@@ -6,7 +6,7 @@ import { LoadingStatus } from './components/LoadingStatus'
 import { Modal } from './components/Modal'
 import { Dropdown } from './components/Pickers'
 import type { Year } from './Records'
-import { filterStaffDirectory, invitationSentMessage, type StaffDirectoryEntry } from './staffDirectory'
+import { filterStaffDirectory, invitationSentMessage, type StaffDirectoryEntry } from './staffDirectoryData'
 import { useRemote } from './useRemote'
 import './records.css'
 

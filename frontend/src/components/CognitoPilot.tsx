@@ -121,14 +121,16 @@ export default function CognitoWorkspace({ children }: {
     }
   }
 
+  if (status.phase === 'checking') {
+    return <LoadingStatus className="app-loading">Checking your sign-in…</LoadingStatus>
+  }
+
   if (status.phase === 'signed-in') return children(status.user, closeSession, cognitoApi)
 
   return (
     <EntryLayout>
       <section className="entry-form panel" aria-busy={busy}>
-        {status.phase === 'checking' ? (
-          <><h2>Sign in</h2><LoadingStatus>Checking your sign-in…</LoadingStatus></>
-        ) : status.phase !== 'blocked' ? (
+        {status.phase !== 'blocked' ? (
           <>
             <h2>{changingPassword ? 'Create a new password' : 'Sign in'}</h2>
             <p className="muted">{changingPassword

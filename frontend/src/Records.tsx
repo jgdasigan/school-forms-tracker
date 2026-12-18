@@ -13,7 +13,7 @@ import { Modal } from './components/Modal'
 import { Dropdown, SearchableDropdown } from './components/Pickers'
 import type { UploadProgressHandler } from './fileUpload'
 import { sf10ReviewTarget } from './sf10Review'
-import { invitationSentMessage } from './staffDirectory'
+import { invitationSentMessage } from './staffDirectoryData'
 import { useRemote, type RemoteResource } from './useRemote'
 import './records.css'
 
