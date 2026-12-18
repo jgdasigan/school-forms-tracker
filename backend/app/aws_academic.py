@@ -22,9 +22,10 @@ from .aws_spreadsheets import aws_workbook_response
 from .aws_transfers import spreadsheet_upload
 from .aws_workspace import Registrar, Staff
 from .ecr import (
-    INPUT_SHEET, EcrClass, ParsedTerm, grade_terms, has_attendance, read_attendance,
-    read_grade_workbook, read_masterlist, read_masterlist_for_year, read_sf9_signatories, read_term, workbook_roster,
+    EcrClass, ParsedTerm, grade_terms, read_attendance,
+    read_grade_workbook, read_sf9_signatories, read_term, workbook_roster,
 )
+from .masterlist import read_masterlist_upload
 from .spreadsheets import SheetRow, SpreadsheetValidation, read_template_rows, read_workbook
 
 router = APIRouter(tags=["academic records"])
@@ -68,7 +69,7 @@ def create_section(data: SectionCreate, _user: Registrar, store: Store):
     mutation = store.begin()
     _year(store, data.year_id)
     if data.adviser_id is not None:
-        aws_staff.require_adviser(data.adviser_id)
+        aws_staff.require_section_assignee(data.adviser_id)
     section = new_section(store, mutation, data)
     mutation.commit()
     return section_view(section)
@@ -79,7 +80,7 @@ def assign_adviser(id: int, data: SectionAssignment, user: Registrar, store: Sto
     mutation = store.begin()
     section = store.section_for(user, id)
     if data.adviser_id is not None:
-        aws_staff.require_adviser(data.adviser_id)
+        aws_staff.require_section_assignee(data.adviser_id)
     if "expected_adviser_id" in data.model_fields_set and section["adviser_id"] != data.expected_adviser_id:
         raise HTTPException(409, "This section’s assignment has changed. Check the current assignments and try again.")
     if data.replace_section_id is not None:
@@ -189,16 +190,6 @@ def download_masterlist(id: int, user: Staff, store: Store):
     ))
 
 
-def _workbook_followup(workbook, detect: bool) -> dict:
-    if not detect:
-        return {}
-    terms = grade_terms(workbook)
-    followup = {"grade_terms": terms} if terms else {}
-    if has_attendance(workbook):
-        followup["attendance_available"] = True
-    return followup
-
-
 @router.post("/sections/{id}/masterlist")
 def import_masterlist(
     id: int, file: ExcelUpload, user: Staff, store: Store,
@@ -209,36 +200,25 @@ def import_masterlist(
     if start_term == 2:
         raise HTTPException(422, "Use start_term 1 or 3.")
     target = _target(store, section)
-
-    def parse(workbook):
-        roster = read_masterlist(workbook, target)
-        if roster is None:
-            return read_template_rows(workbook, MASTERLIST_COLUMNS[:2], MASTERLIST_COLUMNS[2:]), {}, {}
-        return roster, _workbook_followup(workbook, detect_grades), read_sf9_signatories(workbook)
-
-    rows, followup, signatories = read_workbook(file, parse)
-    return save_masterlist(store, mutation, user, section, rows, signatories, start_term) | followup
+    roster = read_masterlist_upload(file, target.school_year, MASTERLIST_COLUMNS, target=target, detect_grades=detect_grades)
+    return save_masterlist(store, mutation, user, section, roster.rows, roster.signatories, start_term) | roster.followup
 
 
 @router.post("/years/{id}/masterlist")
 def import_masterlist_by_workbook_section(id: int, file: ExcelUpload, user: Registrar, store: Store, detect_grades: bool = False):
     mutation = store.begin()
     year = _year(store, id)
-
-    def parse(workbook):
-        target, roster = read_masterlist_for_year(workbook, year["name"])
-        return target, roster, _workbook_followup(workbook, detect_grades), read_sf9_signatories(workbook)
-
-    target, rows, followup, signatories = read_workbook(file, parse)
-    validation = SpreadsheetValidation(INPUT_SHEET)
-    data = sheet_model(SectionCreate, SheetRow(28, {}, INPUT_SHEET), {
+    roster = read_masterlist_upload(file, year["name"], MASTERLIST_COLUMNS, detect_grades=detect_grades)
+    target, source = roster.target, roster.section_source
+    validation = SpreadsheetValidation(source.sheet)
+    data = sheet_model(SectionCreate, source, {
         "year_id": id, "grade_level": target.grade_level, "name": target.section,
     }, validation)
     validation.raise_if_invalid()
     reference = store.get(section_name_key(id, data.grade_level, data.name))
     section = store.section(reference["id"]) if reference else new_section(store, mutation, data)
-    result = save_masterlist(store, mutation, user, section, rows, signatories)
-    return result | {"section": section_view(section), "section_created": reference is None} | followup
+    result = save_masterlist(store, mutation, user, section, roster.rows, roster.signatories)
+    return result | {"section": section_view(section), "section_created": reference is None} | roster.followup
 
 
 @router.get("/sections/{id}/grade-template")

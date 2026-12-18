@@ -1,4 +1,4 @@
-import { CalendarDays, ClipboardList, FileSpreadsheet, FileStack, FolderOpen, GraduationCap, House, ListChecks, School, UsersRound } from 'lucide-react'
+import { CalendarDays, ClipboardList, FileSpreadsheet, FileStack, FolderOpen, GraduationCap, House, LayoutTemplate, ListChecks, School, UsersRound } from 'lucide-react'
 import type { User } from './api'
 
 export const staffTitles = {
@@ -8,6 +8,7 @@ export const staffTitles = {
   advisers: 'Grade Level Advisers',
   promotion: 'Promotion & Sectioning',
   grades: 'Grade Management',
+  'form-templates': 'DepEd Forms Templates',
   forms: 'DepEd Forms',
   monitoring: 'Student Record Monitoring',
   releases: 'SF10 Requests & Releases',
@@ -33,6 +34,7 @@ const adviserGroups: StaffGroup[] = [
     { view: 'promotion', icon: GraduationCap },
   ] },
   { id: 'nav-forms-management', title: 'Forms Management', links: [
+    { view: 'form-templates', icon: LayoutTemplate },
     { view: 'forms', icon: FileStack, label: 'DepEd Form Generation' },
   ] },
 ]
@@ -53,7 +55,7 @@ const registrarGroups: StaffGroup[] = [
 ]
 
 export function accessibleStaffView(view: StaffView, role: User['role']): StaffView {
-  if (role !== 'adviser') return view
+  if (role !== 'adviser') return view === 'form-templates' ? 'setup' : view
   if (view === 'monitoring') return 'promotion'
   const allowed = workspaceLinks.some(link => link.view === view) ||
     adviserGroups.some(group => group.links.some(link => link.view === view))

@@ -48,6 +48,7 @@ type StudentDetail = Student & {
 type GradeDraft = { id: number; subject: string; grade: string; fixed?: boolean }
 type Notice = { kind: 'success' | 'error'; message: string; details?: string[]; more?: string }
 type FormType = 'sf9' | 'sf10'
+type TemplateType = 'sf1' | FormType
 
 const sectionChoices = (sections: Section[]) => sections.map(({ id, grade_level, name }) => ({ value: id, label: `Grade ${grade_level} – ${name}` }))
 const workbookSectionChoice = { value: 'workbook', label: 'From workbook' }
@@ -225,11 +226,12 @@ function Empty({ title, children, standalone = false }: { title: string; childre
   )
 }
 
-function WorkbookDropzone({ label, action, disabled, compact, onFile }: {
-  label: string; action: SetupAction; disabled?: boolean; compact?: boolean; onFile: (file: File) => void
+function WorkbookDropzone({ label, action, disabled, compact, includeSf1, onFile }: {
+  label: string; action: SetupAction; disabled?: boolean; compact?: boolean; includeSf1?: boolean; onFile: (file: File) => void
 }) {
   const { upload, pending } = action
-  return <FileDropzone label={label} accept=".xlsx" formats="Excel (.xlsx) · Up to 5 MB" compact={compact}
+  return <FileDropzone label={label} accept={includeSf1 ? '.xlsx,.xls' : '.xlsx'}
+    formats={`${includeSf1 ? 'Excel (.xlsx) or SF1 (.xls)' : 'Excel (.xlsx)'} · Up to 5 MB`} compact={compact}
     disabled={disabled || Boolean(pending)} selectImmediately upload={upload} retry={upload?.retry}
     onFile={file => { if (file) onFile(file) }} />
 }
@@ -376,7 +378,7 @@ function MasterlistActions({ section, workbookYear, onSection, onWorkbookContent
   const sectionPath = section && `/sections/${section.id}`
   const uploadPath = workbookYear ? `/years/${workbookYear.id}/masterlist` : sectionPath && `${sectionPath}/masterlist`
   return (
-    <WorkbookDropzone label="Upload masterlist" action={action} disabled={!uploadPath} onFile={file => {
+    <WorkbookDropzone label="Upload masterlist" action={action} disabled={!uploadPath} includeSf1 onFile={file => {
       if (!uploadPath) return
       void action.runUpload(file, 'importing', 'Importing masterlist…', async onUploadProgress => {
         const result = await api<{
@@ -465,6 +467,12 @@ const formOptions = {
   sf9: { title: 'Learner’s Progress Report Card', description: 'Grades, attendance, and progress for the selected school year.', summary: 'SF9 · Report card' },
   sf10: { title: 'Learner’s Permanent Academic Record', description: 'A cumulative academic record across junior high school.', summary: 'SF10 · Permanent record' },
 } as const
+const templateTypes = ['sf1', ...formTypes] as const
+const templateOptions = {
+  sf1: { title: 'School Register', description: 'The class list of enrolled learners, including their identification and profile details.', icon: FileSpreadsheet, tone: 'lavender' },
+  sf9: { ...formOptions.sf9, icon: ClipboardList, tone: 'mint' },
+  sf10: { ...formOptions.sf10, icon: GraduationCap, tone: 'peach' },
+} as const
 const adviserSf10Description = 'Includes only locked records from sections assigned to you.'
 
 const FormPdfPreview = lazy(() => import('./LessonPdfPreview'))
@@ -489,13 +497,17 @@ type FormLookup = { key: string } & ({ result: FormLearnerResult; failed?: never
 type FormLookupFeedback = { message: string; detail?: string; tone?: 'error' }
 type ProcessingMode = 'batch' | 'individual'
 
+function useTemplatePreview(form?: TemplateType) {
+  return useRemote<Blob>(form ? `/forms/templates/${form}/preview` : undefined, 0, apiBlob)
+}
+
 function FormTemplatePreview({ form, title, id, className, thumbnailSize = formThumbnailSize, children }: {
-  form?: FormType; title: string; id?: string; className?: string; thumbnailSize?: typeof formThumbnailSize
+  form?: TemplateType; title: string; id?: string; className?: string; thumbnailSize?: typeof formThumbnailSize
   children?: (file?: Blob) => ReactNode
 }) {
   const [expanded, setExpanded] = useState(false)
   const headingId = useId()
-  const template = useRemote<Blob>(form ? `/forms/templates/${form}/preview` : undefined, 0, apiBlob)
+  const template = useTemplatePreview(form)
   const formCode = form?.toUpperCase()
 
   return <aside id={id} className={['panel rr-forms-summary', className].filter(Boolean).join(' ')} aria-labelledby={headingId}>
@@ -1734,7 +1746,10 @@ function SectionSetup({ formId, year, sections, sectionStatus, refresh, action }
   formId: string; year: Year; sections: Section[]; sectionStatus: ReactNode; refresh: () => void; action: SetupAction
 }) {
   const staff = useRemote<User[]>('/staff')
-  const advisers = (staff.data ?? []).filter((member) => member.role === 'adviser')
+  const assigneeOptions = (staff.data ?? []).map(member => ({
+    value: member.id,
+    label: member.role === 'registrar' ? `${member.name} (Admin)` : member.name,
+  }))
   const [name, setName] = useState('')
   const [grade, setGrade] = useState(7)
   const [adviser, setAdviser] = useState('')
@@ -1742,7 +1757,7 @@ function SectionSetup({ formId, year, sections, sectionStatus, refresh, action }
     event.preventDefault()
     void action.run('creating section', async () => {
       if (!name.trim()) throw new Error('Enter a section name.')
-      const adviserId = advisers.find(member => String(member.id) === adviser)?.id ?? null
+      const adviserId = assigneeOptions.find(option => String(option.value) === adviser)?.value ?? null
       await api('/sections', jsonBody('POST', { year_id: year.id, grade_level: grade, name: name.trim(), adviser_id: adviserId }))
       setName('')
       setAdviser('')
@@ -1761,7 +1776,7 @@ function SectionSetup({ formId, year, sections, sectionStatus, refresh, action }
             <label>Section name<input required maxLength={160} value={name} onChange={(event) => setName(event.target.value)} placeholder="e.g. Sampaguita" /></label>
           </div>
           <Dropdown label="Adviser" value={adviser} onChange={setAdviser}
-            options={[{ value: '', label: 'No adviser assigned' }, ...advisers.map(member => ({ value: member.id, label: member.name }))]} />
+            options={[{ value: '', label: 'No adviser assigned' }, ...assigneeOptions]} />
         </form>
       </SetupSection>
       {sectionStatus}
@@ -1774,14 +1789,14 @@ function SectionSetup({ formId, year, sections, sectionStatus, refresh, action }
               value={section.adviser_id ?? ''}
               disabled={Boolean(action.pending) || !staff.data}
               onChange={value => {
-                const adviserId = advisers.find(member => String(member.id) === value)?.id ?? null
+                const adviserId = assigneeOptions.find(option => String(option.value) === value)?.value ?? null
                 void action.run('assigning', async () => {
                   await api(`/sections/${section.id}/adviser`, jsonBody('PUT', { adviser_id: adviserId }))
                   refresh()
                   return successful(`Adviser assignment updated for ${section.name}.`)
                 })
               }}
-              options={[{ value: '', label: 'Unassigned' }, ...advisers.map(member => ({ value: member.id, label: member.name }))]} />
+              options={[{ value: '', label: 'Unassigned' }, ...assigneeOptions]} />
           </li>
         ))}</ul> : <SetupEmpty>No sections have been added for this school year.</SetupEmpty>}
       </SetupList>}
@@ -1800,13 +1815,13 @@ export function AdviserAccountDialog({ years, preferredYearId, yearStatus, onClo
   const [yearId, setYearId] = useState(preferredYearId)
   const [sectionId, setSectionId] = useState('')
   const year = years.find(entry => entry.id === yearId) ?? years.find(entry => entry.active) ?? years[0]
-  const sections = useRemote<Section[]>(role === 'adviser' && year ? `/sections?year_id=${year.id}` : undefined)
+  const sections = useRemote<Section[]>(year ? `/sections?year_id=${year.id}` : undefined)
   const sectionLoading = sections.busy && !sections.data
   const sectionStatus = sectionLoading || sections.error
     ? <RemoteStatus busy={sectionLoading} error={sections.error} onRetry={sections.refresh} />
     : !year && yearStatus
   const availableSections = sectionStatus ? [] : (sections.data ?? []).filter(section => section.adviser_id == null)
-  const selectedSection = availableSections.find(section => String(section.id) === sectionId)
+  const assignment = availableSections.find(section => String(section.id) === sectionId)
   const busy = Boolean(action.pending)
   const submitLabel = usesCognito ? 'Send email invitation' : 'Create account'
   const busyLabel = usesCognito ? 'Sending…' : 'Creating…'
@@ -1815,7 +1830,6 @@ export function AdviserAccountDialog({ years, preferredYearId, yearStatus, onClo
     event.preventDefault()
     const form = event.currentTarget
     const fields = new FormData(form)
-    const assignment = role === 'adviser' ? selectedSection : undefined
     void action.run('creating staff', async () => {
       const request = jsonBody('POST', {
         first_name: String(fields.get('first_name')).trim(),
@@ -1867,30 +1881,25 @@ export function AdviserAccountDialog({ years, preferredYearId, yearStatus, onClo
           </div>
           <div className="rr-field-row">
             <label>School email<input name="email" type="email" required readOnly={busy} maxLength={254} autoComplete="off" /></label>
-            <Dropdown label="Role" value={role} disabled={busy} onChange={value => {
-              setRole(value === 'registrar' ? 'registrar' : 'adviser')
-              setSectionId('')
-            }}
+            <Dropdown label="Role" value={role} disabled={busy} onChange={value => setRole(value === 'registrar' ? 'registrar' : 'adviser')}
               options={[
                 { value: 'adviser', label: staffRoleLabels.adviser },
                 { value: 'registrar', label: staffRoleLabels.registrar },
               ]} />
           </div>
-          {role === 'adviser' && <>
-            <div className="rr-field-row">
-              {year && <Dropdown label="School year" value={year.id} animateSelection disabled={busy}
-                options={years.map(entry => ({ value: entry.id, label: entry.name }))}
-                onChange={value => {
-                  setYearId(Number(value))
-                  setSectionId('')
-                }} />}
-              {!sectionStatus && <Dropdown label="Grade level & section (optional)" value={selectedSection?.id ?? ''}
-                disabled={busy || availableSections.length === 0} onChange={setSectionId}
-                options={availableSections.length ? [{ value: '', label: 'Leave unassigned' }, ...sectionChoices(availableSections)] : []}
-                placeholder={year ? 'No unassigned sections' : 'No school year available'} />}
-            </div>
-            {sectionStatus}
-          </>}
+          <div className="rr-field-row">
+            {year && <Dropdown label="School year" value={year.id} animateSelection disabled={busy}
+              options={years.map(entry => ({ value: entry.id, label: entry.name }))}
+              onChange={value => {
+                setYearId(Number(value))
+                setSectionId('')
+              }} />}
+            {!sectionStatus && <Dropdown label="Grade level & section (optional)" value={assignment?.id ?? ''}
+              disabled={busy || availableSections.length === 0} onChange={setSectionId}
+              options={availableSections.length ? [{ value: '', label: 'Leave unassigned' }, ...sectionChoices(availableSections)] : []}
+              placeholder={year ? 'No unassigned sections' : 'No school year available'} />}
+          </div>
+          {sectionStatus}
         </form>
       </div>
     </Modal>
@@ -1986,11 +1995,11 @@ type TemplateStatus = { configured: boolean; page_count: number | null; updated_
 function TemplateSetup({ formId, action }: {
   formId: string; action: SetupAction
 }) {
-  const templates = useRemote<Record<FormType, TemplateStatus>>('/forms/templates')
-  const [kind, setKind] = useState<FormType>('sf9')
+  const templates = useRemote<Record<TemplateType, TemplateStatus>>('/forms/templates')
+  const [kind, setKind] = useState<TemplateType>('sf9')
   const [template, setTemplate] = useState<File>()
   const [mapping, setMapping] = useState('')
-  const [previewForm, setPreviewForm] = useState<FormType>()
+  const [previewForm, setPreviewForm] = useState<TemplateType>()
   const [previewRevision, setPreviewRevision] = useState(0)
   const previewId = useId()
   const busy = Boolean(action.pending)
@@ -1999,14 +2008,16 @@ function TemplateSetup({ formId, action }: {
     const form = event.currentTarget
     if (!template) return
     void action.runUpload(template, 'uploading', 'Saving official template…', async onUploadProgress => {
-      let parsed: unknown
-      try { parsed = JSON.parse(mapping) } catch { throw new Error('Enter a valid JSON field mapping.') }
-      if (!parsed || typeof parsed !== 'object' || !('fields' in parsed) || !Array.isArray(parsed.fields) || !parsed.fields.length) {
-        throw new Error('The mapping must be a JSON object with at least one field in its fields array.')
-      }
       const body = new FormData()
       body.append('template', template)
-      body.append('mapping', mapping)
+      if (kind !== 'sf1') {
+        let parsed: unknown
+        try { parsed = JSON.parse(mapping) } catch { throw new Error('Enter a valid JSON field mapping.') }
+        if (!parsed || typeof parsed !== 'object' || !('fields' in parsed) || !Array.isArray(parsed.fields) || !parsed.fields.length) {
+          throw new Error('The mapping must be a JSON object with at least one field in its fields array.')
+        }
+        body.append('mapping', mapping)
+      }
       await api(`/forms/templates/${kind}`, { method: 'POST', body, onUploadProgress })
       form.reset()
       setTemplate(undefined)
@@ -2021,7 +2032,7 @@ function TemplateSetup({ formId, action }: {
       <div>
         <RemoteStatus busy={templates.busy && !templates.data} error={templates.error} onRetry={templates.refresh} />
         {templates.data && <SetupSection title="Current templates">
-          <ul className="rr-template-status">{formTypes.map((form) => {
+          <ul className="rr-template-status">{templateTypes.map((form) => {
             const status = templates.data?.[form]
             const selected = previewForm === form
             const label = status?.configured
@@ -2039,22 +2050,24 @@ function TemplateSetup({ formId, action }: {
       <SetupSection title="Template details">
         <form id={formId} className="rr-form" onSubmit={save}>
           <Dropdown className="rr-template-kind" label="Form" value={kind} disabled={busy} onChange={value => {
-            setKind(value as FormType)
+            setKind(value as TemplateType)
             action.clearNotice()
-          }} options={formTypes.map(value => ({ value, label: value.toUpperCase() }))} />
+          }} options={templateTypes.map(value => ({ value, label: value.toUpperCase() }))} />
           <FileDropzone label="Attach official blank PDF" accept={usesCognito ? '.pdf' : '.pdf,application/pdf'} formats="PDF · Up to 5 MB"
             file={template} upload={action.upload} retry="submit" required disabled={busy} onFile={file => {
               setTemplate(file)
               action.clearNotice()
             }} />
-          <label>Field mapping (JSON)<textarea required rows={4} readOnly={busy} value={mapping} onChange={(event) => setMapping(event.target.value)}
-            placeholder={'{"fields":[{"path":"student.full_name","page":1,"x":72,"y":680}]}'}
-            aria-describedby="rr-template-help" /></label>
-          <p id="rr-template-help" className="rr-help">Enter the PDF page and coordinates for each field.</p>
-          <details className="rr-disclosure">
-            <summary>Mapping format and examples</summary>
-            <p className="rr-help">Pages start at 1. Measure x and y in PDF points from the lower-left of the visible, upright page. The y value is the text baseline; larger values place text higher. Available paths include <code>student.full_name</code>, <code>student.lrn</code>, <code>subjects_by_key.english.final_grade</code>, and for SF10, <code>history_by_grade_level.7.school_year</code>.</p>
-          </details>
+          {kind === 'sf1' ? <p className="rr-help">SF1 is shared as a blank PDF and does not need a field mapping.</p> : <>
+            <label>Field mapping (JSON)<textarea required rows={4} readOnly={busy} value={mapping} onChange={(event) => setMapping(event.target.value)}
+              placeholder={'{"fields":[{"path":"student.full_name","page":1,"x":72,"y":680}]}'}
+              aria-describedby="rr-template-help" /></label>
+            <p id="rr-template-help" className="rr-help">Enter the PDF page and coordinates for each field.</p>
+            <details className="rr-disclosure">
+              <summary>Mapping format and examples</summary>
+              <p className="rr-help">Pages start at 1. Measure x and y in PDF points from the lower-left of the visible, upright page. The y value is the text baseline; larger values place text higher. Available paths include <code>student.full_name</code>, <code>student.lrn</code>, <code>subjects_by_key.english.final_grade</code>, and for SF10, <code>history_by_grade_level.7.school_year</code>.</p>
+            </details>
+          </>}
         </form>
       </SetupSection>
       {previewForm && <FormTemplatePreview key={`${previewForm}:${previewRevision}`} id={previewId}
@@ -2088,10 +2101,10 @@ const setupDialogCopy = {
     { label: 'Enter manually', description: 'Add a learner’s final grades for a previous school year.', submit: 'Save grades', pending: 'saving', busyLabel: 'Saving…', icon: CheckCircle2 },
   ],
   masterlist: [
-    { description: 'Create or update learner profiles. This upload does not import grades or attendance.' },
+    { description: 'Create or update learner profiles from SF1, an ECR, or a SMART masterlist workbook.' },
   ],
   templates: [
-    { description: 'Choose SF9 or SF10 and provide the blank PDF with its field mapping.', submit: 'Save official template', pending: 'uploading', busyLabel: 'Uploading…', icon: Upload },
+    { description: 'Upload a blank SF1, SF9, or SF10 PDF. SF9 and SF10 also require a field mapping.', submit: 'Save official template', pending: 'uploading', busyLabel: 'Uploading…', icon: Upload },
   ],
 } as const
 
@@ -2335,25 +2348,47 @@ function SetupDialog({
   )
 }
 
+function SetupTileButton({ title, description, icon: Icon, tone, onClick }: {
+  title: string; description: string; icon: typeof FileSpreadsheet; tone: string; onClick: () => void
+}) {
+  const titleId = useId()
+  const descriptionId = useId()
+  return <button type="button" className="panel rr-setup-tile" aria-haspopup="dialog"
+    aria-labelledby={titleId} aria-describedby={descriptionId} onClick={onClick}>
+    <span className={`tile-icon ${tone}`}><Icon size={21} aria-hidden="true" /></span>
+    <ArrowUpRight className="rr-setup-arrow" size={17} aria-hidden="true" />
+    <strong id={titleId}>{title}</strong>
+    <span id={descriptionId}>{description}</span>
+  </button>
+}
+
+export function DepEdFormTemplates() {
+  const [selected, setSelected] = useState<TemplateType>()
+  const template = useTemplatePreview(selected)
+  return <div className="rr-page rr-page--setup">
+    <div className="rr-setup-grid">
+      {templateTypes.map(form => {
+        const { title, description, icon, tone } = templateOptions[form]
+        return <SetupTileButton key={form} title={`${form.toUpperCase()} · ${title}`} description={description}
+          icon={icon} tone={tone} onClick={() => setSelected(form)} />
+      })}
+    </div>
+    {selected && <FilePreviewModal title={`${selected.toUpperCase()} · ${templateOptions[selected].title}`}
+      name={`${selected.toUpperCase()}-blank.pdf`} mime="application/pdf"
+      file={template.data ? { blob: template.data } : undefined} loadError={template.error}
+      onClose={() => setSelected(undefined)} />}
+  </div>
+}
+
 function SchoolSetup({ registrar, ...props }: SetupData & { registrar: boolean }) {
   const [selected, setSelected] = useState<SetupTile>()
   return (
     <>
       <div className="rr-setup-grid">
-        {setupTiles.filter(tile => registrar || !tile.registrar).map((tile) => {
-          const Icon = tile.icon
-          const titleId = `setup-${tile.id}-title`
-          const descriptionId = `setup-${tile.id}-description`
-          return (
-            <button key={tile.id} type="button" className="panel rr-setup-tile" aria-haspopup="dialog"
-              aria-labelledby={titleId} aria-describedby={descriptionId} onClick={() => setSelected(tile)}>
-              <span className={`tile-icon ${tile.tone}`}><Icon size={21} aria-hidden="true" /></span>
-              <ArrowUpRight className="rr-setup-arrow" size={17} aria-hidden="true" />
-              <strong id={titleId}>{tile.title}</strong>
-              <span id={descriptionId}>{tile.description}</span>
-            </button>
-          )
-        })}
+        {setupTiles.filter(tile => registrar || !tile.registrar).map(tile => (
+          <SetupTileButton key={tile.id} title={tile.title} description={tile.description}
+            icon={tile.icon} tone={tile.tone} onClick={() => setSelected(tile)} />
+        ))}
       </div>
       {selected?.id === 'accounts' ? <AdviserAccountDialog years={props.years} preferredYearId={props.year?.id}
         yearStatus={props.yearStatus} onStaffChange={props.refreshSections} onClose={() => setSelected(undefined)} />

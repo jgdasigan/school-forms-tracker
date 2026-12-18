@@ -208,9 +208,11 @@ def migrate_planner(source: Snapshot, migration: Migration, subject_id):
 
 def migrate_documents(source: Snapshot, migration: Migration, subject_id):
     for row in source.rows("form_templates"):
-        migration.put(template_key(row["form_type"]) | {
-            "pdf_key": migration.file(f"template:{row['form_type']}", row["pdf"], PDF_TYPE), "page_count": row["page_count"],
-            "mapping_json": TemplateMapping.model_validate(row["mapping"]).model_dump_json(), "updated_at": row["updated_at"],
+        form_type = row["form_type"]
+        mapping_json = "{}" if form_type == "sf1" else TemplateMapping.model_validate(row["mapping"]).model_dump_json()
+        migration.put(template_key(form_type) | {
+            "pdf_key": migration.file(f"template:{form_type}", row["pdf"], PDF_TYPE), "page_count": row["page_count"],
+            "mapping_json": mapping_json, "updated_at": row["updated_at"],
         })
     documents = {}
     for row in source.rows("released_sf10_documents"):

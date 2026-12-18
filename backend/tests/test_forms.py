@@ -221,6 +221,27 @@ def test_template_preview_uses_the_configured_blank_pdf_and_respects_form_access
     assert client.get(sf9, headers=adviser).content == uploaded
 
 
+@pytest.mark.parametrize("kind", ["sf1", "sf9", "sf10"])
+def test_adviser_preview_uses_latest_admin_template(api, kind):
+    client, _ = api
+    registrar = {"X-Test-Staff": "1"}
+    adviser = {"X-Test-Staff": "2"}
+    path = f"/api/forms/templates/{kind}"
+    built_in = client.get(f"{path}/preview", headers=adviser)
+    assert built_in.status_code == 200
+    if kind == "sf1":
+        assert "School Register" in pdf_text(built_in.content)[0]
+    data = {} if kind == "sf1" else {"mapping": layout("student.full_name").model_dump_json()}
+    for pages in (1, 2):
+        files = {"template": ("blank.pdf", synthetic_pdf(pages), "application/pdf")}
+        assert client.post(path, headers=adviser, data=data, files=files).status_code == 403
+        assert client.post(path, headers=registrar, data=data, files=files).json()["page_count"] == pages
+        for staff in (registrar, adviser):
+            preview = client.get(f"{path}/preview", headers=staff)
+            assert preview.headers["cache-control"] == "no-store"
+            assert pdf_text(preview.content) == [f"Synthetic page {n}\n" for n in range(1, pages + 1)]
+
+
 def test_upload_byte_budget_applies_without_content_length(api, monkeypatch):
     client, _ = api
     monkeypatch.setattr(form_documents, "MAX_UPLOAD_REQUEST_BYTES", 512)

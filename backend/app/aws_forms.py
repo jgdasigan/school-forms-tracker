@@ -10,10 +10,10 @@ from .aws_files import file_store
 from .aws_transfers import read_staff_upload
 from .aws_workspace import Registrar, Staff, StaffIdentity, records_table
 from .form_documents import (
-    FORM_LABELS, MAX_OUTPUT_PAGES, MAX_RECORDS, MAX_TEMPLATE_BYTES, PDF_ERRORS,
+    FORM_LABELS, MAX_OUTPUT_PAGES, MAX_RECORDS, MAX_TEMPLATE_BYTES, PDF_ERRORS, TEMPLATE_TYPES,
     BuiltInTemplate, CustomTemplate, FieldRenderError, FormType, FormUploadBudgetRoute, LearnerReference,
-    PdfBudgetExceeded, RecordId, TemplateError, TemplateMapping, TemplateStatus, built_in_template,
-    history_record_view, parse_template_mapping, prepare_template, render_pdf, sf9_record_view,
+    PdfBudgetExceeded, RecordId, TemplateError, TemplateMapping, TemplateStatus, TemplateType, built_in_template,
+    built_in_template_preview, history_record_view, prepare_template, render_pdf, sf9_record_view, upload_template_mapping,
 )
 
 router = APIRouter(prefix="/forms", tags=["forms"], route_class=FormUploadBudgetRoute)
@@ -21,11 +21,11 @@ PDF_TYPE = "application/pdf"
 TEMPLATE_PARTITION = "FORM_TEMPLATES"
 
 
-def template_key(form_type: FormType) -> dict:
+def template_key(form_type: TemplateType) -> dict:
     return {"pk": TEMPLATE_PARTITION, "sk": form_type}
 
 
-def template_data(form_type: FormType) -> dict | None:
+def template_data(form_type: TemplateType) -> dict | None:
     return records_table().get_item(Key=template_key(form_type), ConsistentRead=True).get("Item")
 
 
@@ -111,7 +111,7 @@ def sf10_bytes(
     return render_document(template, [record], "sf10")
 
 
-@router.get("/templates", response_model=dict[FormType, TemplateStatus])
+@router.get("/templates", response_model=dict[TemplateType, TemplateStatus])
 def template_status(_staff: Staff):
     rows = records_table().query(
         KeyConditionExpression="pk = :partition", ExpressionAttributeValues={":partition": TEMPLATE_PARTITION},
@@ -119,32 +119,32 @@ def template_status(_staff: Staff):
     )
     templates = {row["sk"]: row for row in rows["Items"]}
     statuses = {}
-    for form_type in FORM_LABELS:
+    for form_type in TEMPLATE_TYPES:
         item = templates.get(form_type)
         statuses[form_type] = TemplateStatus(
             configured=True,
-            page_count=int(item["page_count"]) if item else built_in_template(form_type).page_count,
+            page_count=int(item["page_count"]) if item else built_in_template_preview(form_type)[1],
             updated_at=item["updated_at"] if item else None,
         )
     return statuses
 
 
 @router.get("/templates/{form_type}/preview")
-def preview_template(form_type: FormType, _staff: Staff):
+def preview_template(form_type: TemplateType, _staff: Staff):
     files = file_store()
     if item := template_data(form_type):
         return {"url": files.download_url(item["pdf_key"], f"{form_type}.pdf", inline=True)}
-    return temporary_pdf(built_in_template(form_type).pdf, f"{form_type}.pdf", inline=True)
+    return temporary_pdf(built_in_template_preview(form_type)[0], f"{form_type}.pdf", inline=True)
 
 
 @router.post("/templates/{form_type}", response_model=TemplateStatus)
 def upload_template(
-    form_type: FormType,
+    form_type: TemplateType,
     staff: Registrar,
     template: Annotated[str | UploadFile, Form()],
-    mapping: Annotated[str, Form()],
+    mapping: Annotated[str | None, Form()] = None,
 ):
-    layout = parse_template_mapping(mapping)
+    layout = upload_template_mapping(form_type, mapping)
     if isinstance(template, str):
         pdf = read_staff_upload(staff, template, "template").checked.data
     else:
@@ -158,7 +158,7 @@ def upload_template(
     updated_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
     pdf_key = file_store().store_generated(printable_pdf, PDF_TYPE)
     records_table().put_item(Item=template_key(form_type) | {
-        "pdf_key": pdf_key, "mapping_json": layout.model_dump_json(),
+        "pdf_key": pdf_key, "mapping_json": layout.model_dump_json() if layout else "{}",
         "page_count": page_count, "updated_at": updated_at,
     })
     return TemplateStatus(configured=True, page_count=page_count, updated_at=updated_at)

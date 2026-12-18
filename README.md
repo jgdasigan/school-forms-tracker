@@ -1,6 +1,6 @@
 ## TO DO
 
-- DepEd Forms should be provide feature that lets the users edit the forms and saved changes will reflect across the app 
+- DepEd Forms should provide a feature that lets the users edit the forms and saved changes will reflect across the app 
 
  ================================================ 
 
@@ -58,18 +58,22 @@ If startup rejects the registrar password, rerun the credential generator with `
 
 ## School workflows
 
-Advisers have a dashboard and full access to their own **My Calendar** and **Task Board**, plus **Student Masterlist**, **Grade Management**, and **Promotion & Sectioning**. **Forms Management** contains **DepEd Form Generation**. Learner records and uploads are limited to assigned sections. Advisers can review placement decisions but cannot lock grades or transfer learners. Their SF10 includes only locked history from their assigned sections. Setup and SF10 releases stay with administrators.
+Advisers have a dashboard and full access to their own **My Calendar** and **Task Board**, plus **Student Masterlist**, **Grade Management**, and **Promotion & Sectioning**. **Forms Management** contains **DepEd Forms Templates** and **DepEd Form Generation**. Learner records and uploads are limited to assigned sections. Advisers can review placement decisions but cannot lock grades or transfer learners. Their SF10 includes only locked history from their assigned sections. Setup and SF10 releases stay with administrators.
 
 - **School Year & Class Setup:** Set the active year, invite advisers, configure Grade 7–10 sections, and assign advisers. Upload a class masterlist here to create or update profiles. Create past-year sections before importing or entering historical final grades.
 - **Grade Level Advisers (admins only):** Search staff accounts, filter section assignments by grade, and check first-sign-in status. In AWS, Cognito emails temporary passwords and admins can resend pending invitations. Local development shows a generated test password instead of sending email.
 - **Student Masterlist:** Search by learner name or LRN and view profiles, grades, and available school forms. Choose a school year to see the records for that year.
 - **Grade Management:** Choose a class and term, search for a learner, and open their record to review or edit grades and attendance. To import workbook grades and school-year attendance, use the masterlist upload described below.
 - **Promotion & Sectioning:** Review each learner. Use the pencil beside **Provisional final** to save grade corrections without locking the record. Then lock the final grades and assign the next school year's section. Retained learners stay in the same grade; promoted Grades 7–9 move up, and eligible Grade 10 learners are marked completed. The provisional default uses the mean of the three terms per subject, the mean of the subject finals, and a passing floor of 75 per subject; it is **not** a DepEd conversion, rounding, or remediation policy. Supply confirmed final grades or promotion decisions for the school's policy, including for Term 3 onboarding.
-- **DepEd Forms:** Download one learner’s form or merge a section into one PDF. SMART includes the supplied **SF9 - GRADE 4-10** worksheet layout and both sides of the legal-size **SF10-JHS**. SF10 uses locked academic history. In **School Data Management → Manage Form Templates**, an administrator can replace either PDF and its field mapping. See [form template setup](docs/form-templates.md).
+- **DepEd Forms:** Preview, download, or print a blank SF1, SF9, or SF10. Staff can also generate SF9 and SF10 for one learner or merge a section into one PDF. SF10 uses locked academic history. In **School Data Management → Manage Form Templates**, an administrator can replace any blank PDF. SF9 and SF10 replacements also require field mappings. See [form template setup](docs/form-templates.md).
 - **SF10 Requests & Releases:** Share `/#/request` with families and receiving schools. New requests get a reference in `XXX-XXXXX` format; older `RPD-` references still work. Requesters can open **Check request status** from the sign-in or request page to see the current stage. When email updates are enabled, requesters can opt in on the intake form. Administrators can log walk-in or letter requests, preview the SF10, and advance the request. Before releasing an SF10 or publishing a PDF for an older release, lock the learner’s final grades for the last school year listed on the request. Releasing records the verified recipient’s name and phone number or email address and saves the PDF. Share the reference and download code with the verified recipient so they can get the PDF from **Check request status**. Use **View download details** to reopen the modal. **Reports & Audit** lists the release date, staff member, recipient, and contact. **View PDF** opens the saved release with its download code.
 - **My Calendar:** Add color-coded recurring classes on one or more weekdays, events, and optional Task Board deadlines. Select a tile to open its details, outline assignments, and attach a lesson plan. Each date of a recurring class has a separate plan. Select an attachment’s thumbnail or filename to preview, zoom, and print PDFs, PNGs, and JPEGs. Word (`.docx`) files are available to download. Attachments are private and limited to 10 MB. The calendar uses Manila time.
 - **Task Board:** Switch between Board and List views, filter by deadline or priority, and drag cards between stages or edit their status.
 - **Ask SMART:** Use the bottom-right button when signed in to look up a learner by name or LRN, summarize active-year sections, check upcoming tasks, or get help with forms and grades. Administrators can also check recent SF10 tickets. The chat is read-only, uses only SMART's API, and clears on refresh or sign-out.
+
+### Import an SF1 School Register
+
+Open **Student Masterlist → Upload masterlist**, choose the matching school year and section, and upload the SF1 Excel file (`.xls` or `.xlsx`). Administrators can select **From workbook** to find or create the class named in the file. SMART reads LRN, full name, and birth date from columns `A`, `C`, and `H` under the row 5 headers. It skips roster totals, ignores the SF1 age column, and calculates age from the saved birth date using the current date in Manila.
 
 ### Import the ECR Summary of Grades workbook
 

@@ -25,9 +25,11 @@ from .file_limits import MAX_TEMPLATE_BYTES
 
 
 FormType = Literal["sf9", "sf10"]
+TemplateType = Literal["sf1", "sf9", "sf10"]
 RecordId = Annotated[int, Path(gt=0)]
 LearnerReference = Annotated[str, Path(pattern=r"^[0-9]{12}$")]
 FORM_LABELS = {"sf9": "SF9", "sf10": "SF10-JHS"}
+TEMPLATE_TYPES = ("sf1", "sf9", "sf10")
 FORM_ASSETS = FilePath(__file__).with_name("assets")
 SF10_HISTORY_SLOTS = 5
 # These identifiers match the ECR header for the school.
@@ -156,6 +158,14 @@ def parse_template_mapping(mapping: str) -> TemplateMapping:
         location = ".".join(str(item) for item in first["loc"] if isinstance(item, int) or item in known_keys)
         message = first["msg"] if first["type"] != "json_invalid" else "Expected a JSON object with a fields array."
         raise HTTPException(422, f"Invalid mapping{f' ({location})' if location else ''}: {message}") from None
+
+
+def upload_template_mapping(form_type: TemplateType, mapping: str | None) -> TemplateMapping | None:
+    if form_type == "sf1":
+        return None
+    if not mapping:
+        raise HTTPException(422, "A JSON field mapping is required for SF9 and SF10.")
+    return parse_template_mapping(mapping)
 
 
 @dataclass(frozen=True)
@@ -339,10 +349,11 @@ def validate_fields(mapping: TemplateMapping, layouts: list[PrintPage]) -> None:
             raise TemplateError(f"Mapping field {index} does not fit within the visible page.")
 
 
-def prepare_template(pdf: bytes, mapping: TemplateMapping) -> tuple[bytes, int]:
+def prepare_template(pdf: bytes, mapping: TemplateMapping | None) -> tuple[bytes, int]:
     try:
         reader, layouts, _ = read_template(pdf, check_static=True)
-        validate_fields(mapping, layouts)
+        if mapping is not None:
+            validate_fields(mapping, layouts)
         writer = PdfWriter()
         for page in reader.pages:
             writer.add_page(page, excluded_keys=set(page.keys()) - STATIC_PAGE_KEYS)
@@ -568,3 +579,13 @@ def built_in_template(form_type: FormType) -> BuiltInTemplate:
     _, layouts, _ = read_template(pdf)
     validate_fields(mapping, layouts)
     return BuiltInTemplate(pdf, mapping, len(layouts))
+
+
+@cache
+def built_in_template_preview(form_type: TemplateType) -> tuple[bytes, int]:
+    if form_type == "sf1":
+        pdf = (FORM_ASSETS / "sf1.pdf").read_bytes()
+        _, layouts, _ = read_template(pdf)
+        return pdf, len(layouts)
+    template = built_in_template(form_type)
+    return template.pdf, template.page_count

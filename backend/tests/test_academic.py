@@ -1,3 +1,4 @@
+from datetime import date
 from io import BytesIO
 
 import pytest
@@ -76,6 +77,42 @@ def setup_section(client, grade_level=7, name="A", adviser_id=2):
                   name=name, adviser_id=adviser_id)
 
 
+@pytest.mark.parametrize("extension", ["xls", "xlsx"])
+def test_sf1_import_maps_learner_fields_and_computes_age(client, sf1_file, monkeypatch, extension):
+    section = setup_section(client, grade_level=10, name="Jade")
+    monkeypatch.setattr(academic, "_school_today", lambda: date(2026, 5, 5))
+    path = f"sections/{section}/masterlist?detect_grades=true"
+    files = {"file": sf1_file(extension)}
+    adviser = {"x-test-user": "2"}
+    assert client.post(path, headers=adviser, files=files).json() == {"created": 2, "unchanged": 0}
+    assert client.post(path, headers=adviser, files=files).json() == {"created": 0, "unchanged": 2}
+    learners = client.get(f"sections/{section}/students", headers=adviser).json()
+    assert [(row["lrn"], row["full_name"]) for row in learners] == [
+        ("012345678901", "Sample, Alex"), ("123456789012", "Sample, Casey"),
+    ]
+    for learner, expected_date, age in zip(learners, ("2011-05-06", "2012-01-02"), (14, 14), strict=True):
+        profile = client.get(f"enrollments/{learner['id']}", headers=adviser).json()["student"]
+        assert (profile["birth_date"], profile["age"]) == (expected_date, age)
+
+
+def test_sf1_class_inference_validates_before_creating_section(client, sf1_file):
+    year = create(client, "years", name="2026-2027")
+    path = f"years/{year}/masterlist"
+    for options, cell in [({"birth_date": "02-30-2011"}, "H7"), ({"school_year": "2025-2026"}, "T4")]:
+        invalid = client.post(path, files={"file": sf1_file(**options)})
+        assert invalid.status_code == 422
+        assert invalid.json()["detail"]["errors"][0]["cell"] == cell
+        assert client.get("sections").json() == []
+
+    saved = client.post(path, files={"file": sf1_file()}).json()
+    assert saved["section_created"] and saved["created"] == 2
+    assert (saved["section"]["grade_level"], saved["section"]["name"]) == (10, "Jade")
+    wrong_section = create(client, "sections", year_id=year, grade_level=10, name="Ruby")
+    rejected = client.post(f"sections/{wrong_section}/masterlist", files={"file": sf1_file()})
+    assert rejected.status_code == 422
+    assert rejected.json()["detail"]["errors"][0]["cell"] == "AM4"
+
+
 def test_admin_can_replace_and_remove_an_assignment_without_moving_students(client):
     source = setup_section(client)
     year = client.get("years").json()[0]["id"]
@@ -101,6 +138,10 @@ def test_admin_can_replace_and_remove_an_assignment_without_moving_students(clie
     assert assignments == {source: None, target: 2, occupied: 3, other_year: None}
     assert client.put(endpoint, json={"adviser_id": None, "expected_adviser_id": 3}).status_code == 409
     assert client.put(endpoint, json={"adviser_id": None, "expected_adviser_id": 2}).json()["adviser_id"] is None
+    assign_admin = {"adviser_id": 1, "expected_adviser_id": None}
+    assert client.put(endpoint, json=assign_admin, headers={"x-test-user": "2"}).status_code == 403
+    assert client.put(endpoint, json=assign_admin).json()["adviser_id"] == 1
+    assert len(client.get("sections").json()) == len(assignments)
 
 
 def test_onboarding_templates_and_scoped_corrections(client):

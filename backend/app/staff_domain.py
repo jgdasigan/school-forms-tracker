@@ -23,8 +23,6 @@ class StaffInvitation(BaseModel):
     def validate_account(self):
         if len(self.name) > 120:
             raise ValueError("First and last names must fit within 120 characters combined.")
-        if self.section_id is not None and self.role != "adviser":
-            raise ValueError("Only advisers can be assigned to a section.")
         return self
 
 

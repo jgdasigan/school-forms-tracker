@@ -103,8 +103,6 @@ def require_registrar(user: Annotated[User, Depends(current_user)]) -> User:
 
 
 def create_staff(db: Session, data: StaffCreate) -> User:
-    if data.section_id is not None and data.role != "adviser":
-        raise HTTPException(422, "Only adviser accounts can be assigned to a section.")
     user = User(
         name=data.name, email=data.email.lower(), role=data.role,
         password_hash=passwords.hash(data.password),

@@ -34,9 +34,9 @@ from .attendance import attendance_summary
 from .auth import User, current_user, require_registrar
 from .db import Base, get_db
 from .ecr import (
-    INPUT_SHEET, EcrClass, ParsedTerm, grade_terms, has_attendance, read_attendance,
-    read_grade_workbook, read_masterlist, read_masterlist_for_year, read_sf9_signatories, read_term,
+    EcrClass, ParsedTerm, grade_terms, read_attendance, read_grade_workbook, read_sf9_signatories, read_term,
 )
+from .masterlist import read_masterlist_upload
 from .spreadsheets import SheetRow, SpreadsheetValidation, read_template_rows, read_workbook, read_xlsx, workbook_response
 
 router = APIRouter(tags=["academic records"])
@@ -663,24 +663,24 @@ def sections(user: Staff, db: Db, year_id: int | None = None):
 def create_section(data: SectionCreate, _user: Registrar, db: Db):
     if db.get(SchoolYear, data.year_id) is None:
         raise HTTPException(404, "School year not found.")
-    _validate_adviser(db, data.adviser_id)
+    _validate_section_assignee(db, data.adviser_id)
     section = Section(**data.model_dump(), name_key=data.name.casefold())
     db.add(section)
     _commit(db)
     return _section_view(section)
 
 
-def _validate_adviser(db: Session, adviser_id: int | None):
+def _validate_section_assignee(db: Session, adviser_id: int | None):
     if adviser_id is not None:
-        adviser = db.get(User, adviser_id)
-        if adviser is None or adviser.is_deleted or adviser.role != "adviser":
-            raise HTTPException(422, "Assign a staff account with the adviser role.")
+        assignee = db.get(User, adviser_id)
+        if assignee is None or assignee.is_deleted or assignee.role not in {"adviser", "registrar"}:
+            raise HTTPException(422, "Choose an active adviser or administrator.")
 
 
 @router.put("/sections/{id}/adviser")
 def assign_adviser(id: int, data: SectionAssignment, user: Registrar, db: Db):
     section = _section_for_user(db, user, id)
-    _validate_adviser(db, data.adviser_id)
+    _validate_section_assignee(db, data.adviser_id)
     if "expected_adviser_id" in data.model_fields_set and section.adviser_id != data.expected_adviser_id:
         raise HTTPException(409, "This section’s assignment has changed. Check the current assignments and try again.")
     if data.replace_section_id is not None:
@@ -847,26 +847,8 @@ def import_masterlist(
     if start_term == 2:
         raise HTTPException(422, "Use start_term 1 or 3.")
     target = _ecr_class(db, section)
-
-    def parse(workbook: Workbook):
-        roster = read_masterlist(workbook, target)
-        if roster is None:
-            return read_template_rows(workbook, MASTERLIST_COLUMNS[:2], MASTERLIST_COLUMNS[2:]), {}, {}
-        return roster, _workbook_followup(workbook, detect_grades), read_sf9_signatories(workbook)
-
-    rows, followup, signatories = read_workbook(file, parse)
-    result = _save_masterlist(db, user, section, rows, signatories, start_term)
-    return result | followup
-
-
-def _workbook_followup(workbook: Workbook, detect: bool) -> dict[str, list[int] | bool]:
-    if not detect:
-        return {}
-    terms = grade_terms(workbook)
-    followup: dict[str, list[int] | bool] = {"grade_terms": terms} if terms else {}
-    if has_attendance(workbook):
-        followup["attendance_available"] = True
-    return followup
+    roster = read_masterlist_upload(file, target.school_year, MASTERLIST_COLUMNS, target=target, detect_grades=detect_grades)
+    return _save_masterlist(db, user, section, roster.rows, roster.signatories, start_term) | roster.followup
 
 
 @router.post("/years/{id}/masterlist")
@@ -874,14 +856,11 @@ def import_masterlist_by_workbook_section(id: int, file: ExcelUpload, user: Regi
     year = db.get(SchoolYear, id)
     if year is None:
         raise HTTPException(404, "School year not found.")
-    def parse(workbook: Workbook):
-        target, roster = read_masterlist_for_year(workbook, year.name)
-        return target, roster, _workbook_followup(workbook, detect_grades), read_sf9_signatories(workbook)
-
-    target, rows, followup, signatories = read_workbook(file, parse)
-    validation = SpreadsheetValidation(INPUT_SHEET)
+    roster = read_masterlist_upload(file, year.name, MASTERLIST_COLUMNS, detect_grades=detect_grades)
+    target, source = roster.target, roster.section_source
+    validation = SpreadsheetValidation(source.sheet)
     data = _sheet_model(
-        SectionCreate, SheetRow(28, {}, INPUT_SHEET),
+        SectionCreate, source,
         {"year_id": year.id, "grade_level": target.grade_level, "name": target.section}, validation,
     )
     validation.raise_if_invalid()
@@ -892,8 +871,8 @@ def import_masterlist_by_workbook_section(id: int, file: ExcelUpload, user: Regi
     section_created = section is None
     if section is None:
         section = Section(**data.model_dump(), name_key=name_key)
-    result = _save_masterlist(db, user, section, rows, signatories)
-    return result | {"section": _section_view(section), "section_created": section_created} | followup
+    result = _save_masterlist(db, user, section, roster.rows, roster.signatories)
+    return result | {"section": _section_view(section), "section_created": section_created} | roster.followup
 
 
 def _save_sf9_signatories(db: Session, section_id: int, names: dict[str, str]) -> None:

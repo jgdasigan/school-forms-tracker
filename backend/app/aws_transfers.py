@@ -10,14 +10,14 @@ from pydantic import BaseModel, Field
 
 from .aws_files import TRANSFER_LIFETIME, CheckedUpload, PendingUpload, file_store
 from .aws_workspace import Staff, StaffIdentity, records_table
-from .file_limits import MAX_SPREADSHEET_BYTES, MAX_TEMPLATE_BYTES, XLSX_MEDIA_TYPE
+from .file_limits import MAX_SPREADSHEET_BYTES, MAX_TEMPLATE_BYTES, XLS_MEDIA_TYPE, XLSX_MEDIA_TYPE
 from .lesson_files import MAX_FILE_BYTES, MIME_TYPES
 
 router = APIRouter(tags=["file transfers"])
 UploadPurpose = Literal["lesson", "spreadsheet", "template"]
 UPLOAD_RULES = {
     "lesson": (MAX_FILE_BYTES, MIME_TYPES),
-    "spreadsheet": (MAX_SPREADSHEET_BYTES, {".xlsx": XLSX_MEDIA_TYPE}),
+    "spreadsheet": (MAX_SPREADSHEET_BYTES, {".xlsx": XLSX_MEDIA_TYPE, ".xls": XLS_MEDIA_TYPE}),
     "template": (MAX_TEMPLATE_BYTES, {".pdf": "application/pdf"}),
 }
 

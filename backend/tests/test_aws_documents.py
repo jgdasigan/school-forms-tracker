@@ -54,13 +54,13 @@ def application(monkeypatch):
             "adviser-one": StaffProfile(id="adviser-one", role="adviser", name="Adviser One", email="one@example.test"),
             "adviser-two": StaffProfile(id="adviser-two", role="adviser", name="Adviser Two", email="two@example.test"),
         }
-        def assigned_adviser(subject: str):
-            adviser = profiles.get(subject)
-            if adviser is None or adviser.role != "adviser" or aws_workspace.staff_access_revoked(subject):
-                raise HTTPException(422, "Choose an enabled Cognito user in the adviser group.")
-            return adviser
+        def assigned_staff(subject: str):
+            assignee = profiles.get(subject)
+            if assignee is None or aws_workspace.staff_access_revoked(subject):
+                raise HTTPException(422, "Choose an enabled Cognito user in the adviser or admin group.")
+            return assignee
 
-        monkeypatch.setattr(aws_staff, "require_adviser", assigned_adviser)
+        monkeypatch.setattr(aws_staff, "require_section_assignee", assigned_staff)
         monkeypatch.setattr(aws_staff, "directory", lambda: list(profiles.values()))
 
         def actor(request: Request):
@@ -100,7 +100,8 @@ def create_record(client):
 
 
 @pytest.mark.parametrize("delivery_fails", [False, True])
-def test_staff_invitation_provisions_role_and_section_before_email(application, monkeypatch, delivery_fails):
+@pytest.mark.parametrize(("role", "staff_group"), [("adviser", "adviser"), ("registrar", "admin")])
+def test_staff_invitation_provisions_role_and_section_before_email(application, monkeypatch, delivery_fails, role, staff_group):
     client, _ = application
     pool_id = "us-east-1_pool"
     monkeypatch.setenv("SMART_COGNITO_POOL_ID", pool_id)
@@ -124,12 +125,12 @@ def test_staff_invitation_provisions_role_and_section_before_email(application, 
     }
     cognito = boto3.client("cognito-idp")
     monkeypatch.setattr(aws_staff, "cognito_client", lambda: cognito)
-    payload = {"first_name": " Maria ", "last_name": "Santos", "email": email, "role": "adviser", "section_id": section["id"]}
+    payload = {"first_name": " Maria ", "last_name": "Santos", "email": email, "role": role, "section_id": section["id"]}
     with Stubber(cognito) as stub:
         stub.add_response("admin_create_user", {"User": user}, {
             "UserPoolId": pool_id, "Username": email, "MessageAction": "SUPPRESS", "UserAttributes": attributes,
         })
-        stub.add_response("admin_add_user_to_group", {}, account | {"GroupName": "adviser"})
+        stub.add_response("admin_add_user_to_group", {}, account | {"GroupName": staff_group})
         delivery = account | {
             "MessageAction": "RESEND",
             "DesiredDeliveryMediums": ["EMAIL"],
@@ -147,11 +148,12 @@ def test_staff_invitation_provisions_role_and_section_before_email(application, 
             assert response.json() == {"invitation_sent": True, "local_password": None}
 
         assert AcademicStore().section(section["id"])["adviser_id"] == subject
-        for group, users in (("admin", []), ("adviser", [user])):
-            stub.add_response("list_users_in_group", {"Users": users}, {"UserPoolId": pool_id, "GroupName": group})
+        for group in ("admin", "adviser"):
+            stub.add_response("list_users_in_group", {"Users": [user] if group == staff_group else []},
+                              {"UserPoolId": pool_id, "GroupName": group})
         directory = client.get("staff/directory", headers=ADMIN)
         assert directory.status_code == 200 and directory.json() == [{
-            "id": subject, "name": "Maria Santos", "email": email, "role": "adviser",
+            "id": subject, "name": "Maria Santos", "email": email, "role": role,
             "status": "pending", "can_resend": True,
             "sections": [{key: section[key] for key in ("id", "year_id", "name", "grade_level")}],
         }]
@@ -190,6 +192,11 @@ def test_admin_can_replace_and_remove_section_assignments_without_removing_recor
     remove = {"adviser_id": None, "expected_adviser_id": "adviser-one"}
     assert client.put(endpoint, json=remove, headers=ADMIN).json()["adviser_id"] is None
     assert client.get("sections", headers=ADVISER).json() == []
+
+    assign_admin = {"adviser_id": "admin", "expected_adviser_id": None}
+    assert client.put(endpoint, json=assign_admin, headers=ADVISER).status_code == 403
+    assert client.put(endpoint, json=assign_admin, headers=ADMIN).json()["adviser_id"] == "admin"
+    assert {section["id"] for section in client.get("sections", headers=ADMIN).json()} == {source, target}
 
 
 def test_staff_deletion_revokes_existing_token_and_allows_cognito_retry(application, monkeypatch):
@@ -269,6 +276,50 @@ def test_aws_form_upload_and_download_permissions(application):
     assert uploaded.json()["page_count"] == 1
     rendered = download(client.get(f"forms/sf9/{enrollment_id}", headers=ADVISER))
     assert "Sample Learner" in PdfReader(BytesIO(rendered)).pages[0].extract_text()
+
+
+@pytest.mark.parametrize("kind", ["sf1", "sf9", "sf10"])
+def test_aws_adviser_previews_follow_admin_template_updates(application, kind):
+    client, _ = application
+    path = f"forms/templates/{kind}"
+    preview_path = f"{path}/preview"
+    original = client.get(preview_path, headers=ADVISER).json()["url"]
+    for label in ("First replacement", "Second replacement"):
+        buffer = BytesIO()
+        canvas = Canvas(buffer, pagesize=(300, 240))
+        canvas.drawString(20, 200, label)
+        canvas.showPage()
+        canvas.save()
+        files = {"template": ("blank.pdf", buffer.getvalue(), "application/pdf")}
+        if kind != "sf1":
+            files["mapping"] = (None, '{"fields":[{"path":"full_name","page":1,"x":20,"y":50}]}')
+        assert client.post(path, headers=ADVISER, files=files).status_code == 403
+        assert client.post(path, headers=ADMIN, files=files).status_code == 200
+        preview = client.get(preview_path, headers=ADVISER)
+        assert urlsplit(preview.json()["url"]).path != urlsplit(original).path
+        assert label in PdfReader(BytesIO(download(preview))).pages[0].extract_text()
+        original = preview.json()["url"]
+
+
+def test_aws_sf1_import_accepts_staged_legacy_workbook(application, sf1_file):
+    client, _ = application
+    year = client.post("years", headers=ADMIN, json={"name": "2026-2027"}).json()["id"]
+    filename, body = sf1_file()
+    transfer = client.post("transfers", headers=ADMIN, json={
+        "filename": filename, "purpose": "spreadsheet", "size": len(body),
+    }).json()
+    assert transfer["fields"]["Content-Type"] == "application/vnd.ms-excel"
+    posted = requests.post(transfer["url"], data=transfer["fields"], files={"file": (filename, body)}, timeout=5)
+    assert posted.status_code == 204
+    files = {"file": (None, transfer["upload_id"])}
+    response = client.post(f"years/{year}/masterlist?detect_grades=true", headers=ADMIN, files=files)
+    assert response.status_code == 200, response.text
+    saved = response.json()
+    assert saved["section_created"] and saved["created"] == 2 and "grade_terms" not in saved
+    section = saved["section"]["id"]
+    assert client.post(f"sections/{section}/masterlist", headers=ADMIN, files=files).json() == {
+        "created": 0, "unchanged": 2,
+    }
 
 
 def test_sf10_requests_release_history_and_signed_pdfs(application, monkeypatch):

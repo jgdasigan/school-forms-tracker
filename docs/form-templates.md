@@ -1,4 +1,8 @@
-# Official SF9 and SF10-JHS PDFs
+# DepEd form templates
+
+Advisers can preview, download, or print the current blank SF1, SF9, and SF10 PDFs under **Forms Management → DepEd Forms Templates**. Opening a form fetches the latest version saved by an administrator. The built-in SF1 is the [School Register published by DepEd Catanduanes](https://catanduanes.deped.gov.ph/files/SF1-School-Register.pdf). [DepEd’s school form guidance](https://www.deped.gov.ph/2018/03/07/do-11-s-2018-guidelines-on-the-preparation-and-checking-of-school-forms/) covers the SF9 report card and SF10 academic record.
+
+## Generated SF9 and SF10-JHS PDFs
 
 SMART overlays learner data onto a static PDF. The built-in SF9 template uses the Pateros National High School **SF9 - GRADE 4-10** worksheet supplied with the ECR sample, exported as a one-page A4 landscape PDF with both outer borders included. Single and section downloads use it unless an administrator uploads a replacement. SMART fills the learner name, LRN, age, sex, grade, section, year, signatory names, grades, and available attendance. Age is calculated in completed years from the recorded birth date and the current date in Manila. If the birth date is missing, age stays blank. Custom SF9 mappings can use `student.age`. Worksheet cells without corresponding SMART records, such as signatures and comments, remain blank. Final grades and the general average appear once saved in SMART.
 
@@ -14,8 +18,8 @@ The built-in form fits five locked enrollments in chronological order, including
 
 1. As an administrator, obtain the approved official worksheet through your school’s authorized DepEd access. Start with a **blank** copy: do not upload learner details, signatures, or a previously filled form.
 2. Export the worksheet's intended print area to a static PDF using the school's approved paper size, orientation, and margins. Keep all pages you want in each download. Export again if the PDF has editable fields, links, comments, scripts, attachments, or password protection.
-3. Measure the boxes on the actual PDF and write the JSON mapping. In **School Data Management → Manage Form Templates**, select the form type and submit the PDF and mapping together. A valid upload overrides that form’s built-in layout for all backend instances sharing the database. An invalid replacement leaves the previous configuration in place.
-4. Verify the result against the approved worksheet using a permitted test record. Print at **Actual size / 100%** on the matching paper, with scaling disabled. Check all pages, long names, and a learner with missing term records before using the template for official records. SMART retains the template’s page size, crop, rotation, and printed content; it does not calculate the worksheet’s formulas.
+3. In **School Data Management → Manage Form Templates**, select the form type and submit the PDF. For SF9 and SF10, measure the boxes on the PDF and provide the JSON field mapping. SF1 only needs the blank PDF because SMART does not generate a filled SF1. A valid upload overrides the built-in layout for adviser previews and, for SF9 and SF10, generated forms. An invalid replacement leaves the previous configuration in place.
+4. Verify all pages using the blank preview in **Current templates**. For SF9 and SF10, also generate a form with a test record and check long names and missing term records. Print at **Actual size / 100%** on the matching paper, with scaling disabled. SMART retains the template’s page size, crop, rotation, and printed content; it does not calculate the worksheet’s formulas.
 
 ## Coordinate mapping
 
@@ -57,7 +61,7 @@ All routes require an active staff bearer token. Responses do not expose stored 
 
 - `GET /api/forms/templates` — Any authorized staff member. A built-in template reports `configured: true`, its page count, and `updated_at: null`. Uploaded templates report their upload timestamp. Unconfigured forms have `configured: false` and a null page count.
 - `GET /api/forms/templates/{form_type}/preview` — Any authorized staff member. Returns the blank PDF for preview, download, or printing.
-- `POST /api/forms/templates/{form_type}` — Administrator only; `form_type` is `sf9` or `sf10`. Send `multipart/form-data` with file part `template` and a JSON string part `mapping`. Returns the saved form’s status object.
+- `POST /api/forms/templates/{form_type}` — Administrator only; `form_type` is `sf1`, `sf9`, or `sf10`. Send `multipart/form-data` with file part `template`. SF9 and SF10 also require the JSON string part `mapping`. Returns the saved form’s status object.
 - `GET /api/forms/sf9/{enrollment_id}` — Administrator or assigned adviser. Returns the current enrollment’s SF9.
 - `GET /api/forms/sf10/{lrn}` — Supply a 12-digit LRN. Administrators receive all locked history. Advisers receive only locked history from sections assigned to them; the PDF may not cover all years.
 - `GET /api/forms/{form_type}/sections/{section_id}` — Administrator or assigned adviser. Returns one merged PDF with the template repeated for each learner in name order. If any learner has no locked history visible to the caller, the SF10-JHS batch is rejected so it cannot silently omit a learner.

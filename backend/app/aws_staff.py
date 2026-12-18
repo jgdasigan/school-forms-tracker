@@ -27,7 +27,19 @@ class StaffMember:
 
     @property
     def can_resend(self) -> bool:
-        return self.enabled and self.cognito_status == TEMPORARY_PASSWORD
+        return self.invitation_block_reason is None
+
+    @property
+    def invitation_block_reason(self) -> str | None:
+        if not self.enabled:
+            return "This Cognito account is disabled. Enable it before resending an invitation."
+        if self.cognito_status == TEMPORARY_PASSWORD:
+            return None
+        if self.cognito_status == "CONFIRMED":
+            return "This account is already confirmed. Use password recovery instead of resending an invitation."
+        if self.cognito_status == "UNCONFIRMED":
+            return "This account needs Cognito confirmation, not a temporary password invitation."
+        return "This Cognito account is not waiting for a temporary password."
 
     @property
     def available(self) -> bool:
@@ -82,16 +94,16 @@ def directory() -> list[StaffProfile]:
     return [member.profile for member in _members() if member.available]
 
 
-def require_adviser(subject: str) -> StaffProfile:
+def require_section_assignee(subject: str) -> StaffProfile:
     try:
         member = _staff_member(subject)
     except HTTPException as error:
         if error.status_code != 404:
             raise
     else:
-        if member.available and member.profile.role == "adviser" and not staff_access_revoked(subject):
+        if member.available and not staff_access_revoked(subject):
             return member.profile
-    raise HTTPException(422, "Choose an enabled Cognito user in the adviser group.")
+    raise HTTPException(422, "Choose an enabled Cognito user in the adviser or admin group.")
 
 
 @router.get("/staff", response_model=list[StaffProfile])
@@ -226,8 +238,11 @@ def _staff_member(subject: str) -> StaffMember:
 @router.post("/staff/invitations/{subject}/resend", response_model=StaffInvitationResult)
 def resend_invitation(subject: str, _staff: Registrar):
     member = _staff_member(subject)
-    if not member.can_resend or staff_access_revoked(subject):
-        raise HTTPException(409, "Only enabled accounts waiting for their first sign-in can receive another invitation.")
+    if reason := member.invitation_block_reason:
+        DirectoryStore().invalidate()
+        raise HTTPException(409, reason)
+    if staff_access_revoked(subject):
+        raise HTTPException(409, "SMART has revoked access for this account. A new invitation cannot be sent.")
     return _send_invitation(
         {"UserPoolId": os.environ["SMART_COGNITO_POOL_ID"], "Username": member.username},
         email=member.profile.email,

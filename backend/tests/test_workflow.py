@@ -74,7 +74,7 @@ def test_adviser_creation_can_assign_an_unassigned_section(client):
     for role, section_id, expected in (
         ("adviser", section["id"], 409),
         ("adviser", section["id"] + 1, 409),
-        ("registrar", section["id"], 422),
+        ("registrar", section["id"], 409),
     ):
         failure = client.post("staff", headers=registrar, json={**next_account, "role": role, "section_id": section_id})
         assert failure.status_code == expected
@@ -88,24 +88,25 @@ def test_adviser_creation_can_assign_an_unassigned_section(client):
     assert client.get("sections", headers=registrar).json()[0]["adviser_id"] == account["id"]
 
 
-def test_local_staff_invitation_stays_active_after_first_sign_in_and_logout(client):
+@pytest.mark.parametrize(("role", "directory_status"), [("adviser", 403), ("registrar", 200)])
+def test_local_staff_invitation_stays_active_after_first_sign_in_and_logout(client, role, directory_status):
     registrar = signed_in(client, REGISTRAR)
     year = post(client, "years", registrar, name="2026-2027", active=True)
     section = post(client, "sections", registrar, year_id=year["id"], name="Demo", grade_level=7)
     invitation = post(client, "staff/invitations", registrar,
-        first_name="Test", last_name="Adviser", email=ADVISER, role="adviser", section_id=section["id"],
+        first_name="Test", last_name="Staff", email=ADVISER, role=role, section_id=section["id"],
     )
     assert invitation["invitation_sent"] is False
     directory = client.get("staff/directory", headers=registrar).json()
     person = next(person for person in directory if person["email"] == ADVISER)
-    assert person["name"] == "Test Adviser" and person["status"] == "pending" and not person["can_resend"]
+    assert person["name"] == "Test Staff" and person["role"] == role and person["status"] == "pending" and not person["can_resend"]
     assert person["sections"] == [{key: section[key] for key in ("id", "year_id", "name", "grade_level")}]
 
     login = client.post("auth/login", json={"email": ADVISER, "password": invitation["local_password"]})
     assert login.status_code == 200
-    adviser = {"Authorization": f"Bearer {login.json()['token']}"}
-    assert client.get("staff/directory", headers=adviser).status_code == 403
-    assert client.post("auth/logout", headers=adviser).status_code == 204
+    staff_headers = {"Authorization": f"Bearer {login.json()['token']}"}
+    assert client.get("staff/directory", headers=staff_headers).status_code == directory_status
+    assert client.post("auth/logout", headers=staff_headers).status_code == 204
     directory = client.get("staff/directory", headers=registrar).json()
     assert next(person for person in directory if person["email"] == ADVISER)["status"] == "active"
 

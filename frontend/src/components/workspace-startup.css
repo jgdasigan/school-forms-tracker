@@ -1,0 +1,45 @@
+.loading-status.workspace-startup {
+  min-block-size: 100dvh;
+  gap: 0;
+  padding: clamp(1.5rem, 5vw, 3rem);
+  color: var(--ink);
+  background:
+    radial-gradient(ellipse at 12% 78%, color-mix(in srgb, var(--accent-soft) 64%, transparent), transparent 58%),
+    radial-gradient(ellipse at 94% 12%, color-mix(in srgb, var(--peach) 52%, transparent), transparent 56%),
+    var(--surface-alt);
+}
+
+.workspace-startup-brand { display: grid; gap: .35rem; margin-block-end: 1.75rem; }
+.workspace-startup-brand p { color: var(--muted); font-size: .75rem; font-weight: 650; }
+
+.workspace-startup-indicator {
+  display: grid;
+  place-items: center;
+  inline-size: 7rem;
+  aspect-ratio: 1;
+  margin-block-end: 1.25rem;
+}
+
+.workspace-startup-indicator > * { grid-area: 1 / 1; }
+.workspace-startup-ring { inline-size: 100%; transform: rotate(-90deg); }
+.workspace-startup-track { stroke: color-mix(in srgb, var(--accent) 23%, var(--surface)); }
+.workspace-startup-arc { stroke: var(--accent); }
+.workspace-startup-mark {
+  border-radius: 30%;
+  box-shadow: 0 0 0 .45rem var(--accent-soft), 0 .4rem 1.4rem color-mix(in srgb, var(--accent) 25%, transparent);
+}
+
+.workspace-startup-message { color: var(--muted); }
+
+@media (prefers-reduced-motion: no-preference) {
+  .workspace-startup-ring { animation: workspace-startup-spin 1.3s linear infinite; }
+  .workspace-startup-mark { animation: workspace-startup-breathe 2.6s ease-in-out infinite; }
+  .workspace-startup-message, .workspace-startup-brand { animation: workspace-startup-enter 320ms ease-out both; }
+}
+
+@keyframes workspace-startup-spin { to { transform: rotate(270deg); } }
+@keyframes workspace-startup-breathe { 50% { transform: scale(1.08); } }
+@keyframes workspace-startup-enter {
+  from { opacity: 0; transform: translateY(.35rem); }
+  to { opacity: 1; transform: translateY(0); }
+}

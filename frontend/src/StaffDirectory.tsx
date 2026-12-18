@@ -158,14 +158,14 @@ export function StaffDirectory({ years, currentUserId }: { years: Year[]; curren
                     </Button>
                     <Popover className="picker-popover" placement={index === results.length - 1 ? 'top end' : 'bottom end'} shouldFlip>
                       <Menu className="picker-list" onAction={action => {
-                        if (action === 'assign' && person.role === 'adviser') setAssignmentTarget(person)
+                        if (action === 'assign') setAssignmentTarget(person)
                         if (action === 'resend') void runAction(person, 'resend')
                         if (action === 'delete' && !isCurrentUser(person)) {
                           setNotice(undefined)
                           setDeleteTarget(person)
                         }
                       }}>
-                        {person.role === 'adviser' && <MenuItem id="assign" className="picker-option">Assign grade level &amp; section</MenuItem>}
+                        <MenuItem id="assign" className="picker-option">Assign grade level &amp; section</MenuItem>
                         <MenuItem id="resend" className="picker-option" isDisabled={!person.can_resend}>Resend activation email</MenuItem>
                         <MenuItem id="delete" className="picker-option rr-staff-danger" isDisabled={isCurrentUser(person)}>Delete account</MenuItem>
                       </Menu>

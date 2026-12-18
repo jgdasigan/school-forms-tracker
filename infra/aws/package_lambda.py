@@ -12,6 +12,7 @@ ZIP_NAME = "smart-api.zip"
 LAMBDA_SOURCES = (
     "lambda_handler.py",
     "app/academic_year.py",
+    "app/assets/sf1.pdf",
     "app/assets/sf10.json",
     "app/assets/sf10.pdf",
     "app/assets/sf9.json",
@@ -38,8 +39,10 @@ LAMBDA_SOURCES = (
     "app/form_documents.py",
     "app/http_responses.py",
     "app/lesson_files.py",
+    "app/masterlist.py",
     "app/planner_domain.py",
     "app/release_domain.py",
+    "app/sf1.py",
     "app/spreadsheets.py",
     "app/staff_domain.py",
 )

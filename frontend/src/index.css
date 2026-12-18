@@ -84,7 +84,6 @@ small { font-size: .79rem; }
 .brand-wordmark { display: block; font-size: 1.5rem; font-weight: 850; letter-spacing: -.075em; line-height: 1; }
 .brand-wordmark span { color: var(--peach-ink); }
 .brand-school { display: block; font-size: .89rem; line-height: 1.25; font-weight: 750; color: var(--ink); text-wrap: balance; }
-.brand-mark { display: block; flex: none; border-radius: 12px; box-shadow: 0 4px 10px #6740bb32; }
 .button, .icon-button {
   display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 38px;
   width: fit-content; border: 1px solid transparent; border-radius: var(--radius-control); padding: 8px 13px;
@@ -381,7 +380,6 @@ small { font-size: .79rem; }
 .entry-footer button { padding: 0; border: 0; background: none; line-height: inherit; }
 .entry-footer :is(a, button):hover { text-decoration: underline; }
 .entry-bottom { padding-inline: 0; }
-.app-loading { min-block-size: 100dvh; }
 
 .request-queue { padding: clamp(14px, 2.3vw, 25px); }
 .request-queue { display: flex; flex-direction: column; }

@@ -80,10 +80,11 @@ def test_directory_uses_cognito_subs_and_consistent_role_precedence(groups):
     assert [(user.id, user.role) for user in aws_staff.directory()] == [
         ("overlap", "registrar"), ("adviser", "adviser"),
     ]
-    assert aws_staff.require_adviser("adviser").name == "Adviser"
-    for subject in ("overlap", "disabled", "missing"):
+    assert aws_staff.require_section_assignee("adviser").name == "Adviser"
+    assert aws_staff.require_section_assignee("overlap").role == "registrar"
+    for subject in ("disabled", "missing"):
         with pytest.raises(HTTPException) as unavailable:
-            aws_staff.require_adviser(subject)
+            aws_staff.require_section_assignee(subject)
         assert unavailable.value.status_code == 422
 
 
@@ -131,14 +132,23 @@ def test_resend_uses_canonical_username_and_email_for_pending_staff(groups, monk
     groups["adviser"][1].append(person("pending", "Pending", status="FORCE_CHANGE_PASSWORD"))
     groups["adviser"][1].append(person("unconfirmed", "Unconfirmed", status="UNCONFIRMED"))
     groups["adviser"][1].append(person("blocked", "Blocked", enabled=False, status="FORCE_CHANGE_PASSWORD"))
+    groups["adviser"][1].append(person("revoked", "Revoked", status="FORCE_CHANGE_PASSWORD"))
     sent = []
     monkeypatch.setattr(aws_staff.cognito_client(), "admin_create_user", lambda **args: sent.append(args), raising=False)
+    monkeypatch.setattr(aws_staff, "staff_access_revoked", lambda subject: subject == "revoked")
 
     assert aws_staff.resend_invitation("pending", None).invitation_sent
-    for subject, status in (("adviser", 409), ("unconfirmed", 409), ("blocked", 409), ("missing", 404)):
+    for subject, status, detail in (
+        ("adviser", 409, "Use password recovery"),
+        ("unconfirmed", 409, "needs Cognito confirmation"),
+        ("blocked", 409, "account is disabled"),
+        ("revoked", 409, "revoked access"),
+        ("missing", 404, "Staff account not found"),
+    ):
         with pytest.raises(HTTPException) as unavailable:
             aws_staff.resend_invitation(subject, None)
         assert unavailable.value.status_code == status
+        assert detail in unavailable.value.detail
     assert sent == [{
         "UserPoolId": "us-east-1_pool", "Username": "username-pending",
         "MessageAction": "RESEND", "DesiredDeliveryMediums": ["EMAIL"],

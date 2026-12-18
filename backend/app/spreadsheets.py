@@ -146,12 +146,17 @@ def read_template_rows(
     )
 
 
-def read_workbook(upload: UploadFile, parse: Callable[[Workbook], WorkbookResult]) -> WorkbookResult:
-    if not (upload.filename or "").lower().endswith(".xlsx"):
-        raise HTTPException(422, "Upload an .xlsx workbook.")
+def read_workbook_bytes(upload: UploadFile) -> bytes:
     data = upload.file.read(MAX_UPLOAD_BYTES + 1)
     if len(data) > MAX_UPLOAD_BYTES:
         raise HTTPException(413, "The workbook exceeds the 5 MB upload limit.")
+    return data
+
+
+def read_workbook(upload: UploadFile, parse: Callable[[Workbook], WorkbookResult]) -> WorkbookResult:
+    if not (upload.filename or "").lower().endswith(".xlsx"):
+        raise HTTPException(422, "Upload an .xlsx workbook.")
+    data = read_workbook_bytes(upload)
     try:
         with ZipFile(BytesIO(data)) as archive:
             if sum(entry.file_size for entry in archive.infolist()) > MAX_EXPANDED_BYTES:

@@ -19,6 +19,7 @@ const { answerSmartQuestion } = await vite.ssrLoadModule('/src/askSmart.ts')
 const { filterStaffDirectory, groupStaffSections } = await vite.ssrLoadModule('/src/staffDirectoryData.ts')
 const { academicRecordLink, academicRecordSelection } = await vite.ssrLoadModule('/src/academicNavigation.ts')
 const { Overview } = await vite.ssrLoadModule('/src/Overview.tsx')
+const { DepEdFormTemplates } = await vite.ssrLoadModule('/src/Records.tsx')
 const { ReleaseAudit, Requests } = await vite.ssrLoadModule('/src/Requests.tsx')
 
 function tabs(role, view) {
@@ -27,11 +28,11 @@ function tabs(role, view) {
 }
 
 test('advisers see their planner and grouped student records without admin-only links', () => {
-  const views = ['overview', 'calendar', 'tasks', 'records', 'grades', 'promotion', 'forms']
+  const views = ['overview', 'calendar', 'tasks', 'records', 'grades', 'promotion', 'form-templates', 'forms']
   assert.deepEqual(tabs('adviser', 'promotion'), views)
   const sidebar = renderToStaticMarkup(createElement(StaffNavigation, { role: 'adviser', view: 'promotion', onNavigate() {} }))
   assert.match(sidebar, /href="#\/tasks"[^]*aria-labelledby="nav-student-records"[^]*href="#\/records"[^]*Student Masterlist[^]*href="#\/promotion" aria-current="page"/)
-  assert.match(sidebar, /Forms Management<\/p><a href="#\/forms"[^]*DepEd Form Generation/)
+  assert.match(sidebar, /Forms Management<\/p><a href="#\/form-templates"[^]*DepEd Forms Templates[^]*<a href="#\/forms"[^]*DepEd Form Generation/)
   assert.doesNotMatch(sidebar, /Class &amp; Student Management|Student Record Monitoring/)
   for (const view of views) assert.equal(accessibleStaffView(view, 'adviser'), view)
   assert.equal(accessibleStaffView('monitoring', 'adviser'), 'promotion')
@@ -48,6 +49,13 @@ test('registrars see planner links below Dashboard and SF10 tools under Academic
   const sidebar = renderToStaticMarkup(createElement(StaffNavigation, { role: 'registrar', view: 'audit', onNavigate() {} }))
   assert.doesNotMatch(sidebar, /My Workspace|Forms Management/)
   assert.match(sidebar, /Academic Records[^]*href="#\/releases"[^]*href="#\/audit" aria-current="page"/)
+  assert.equal(accessibleStaffView('form-templates', 'registrar'), 'setup')
+})
+
+test('advisers can select each blank DepEd template from setup-style cards', () => {
+  const page = renderToStaticMarkup(createElement(DepEdFormTemplates))
+  assert.equal([...page.matchAll(/class="panel rr-setup-tile" aria-haspopup="dialog"/g)].length, 3)
+  assert.match(page, /SF1 · School Register[^]*SF9 · Learner’s Progress Report Card[^]*SF10 · Learner’s Permanent Academic Record/)
 })
 
 test('the SF10 workspace separates the active queue and released requests from the searchable audit page', () => {

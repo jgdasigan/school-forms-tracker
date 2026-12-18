@@ -4,12 +4,12 @@ import { ArrowRight, ArrowUpRight, ChevronUp, LogOut, Menu, PanelLeftClose } fro
 import { academicRecordSelection } from './academicNavigation'
 import { api, hasSession, setSession, staffRoleLabels, usesCognito, type LoginResult, type User } from './api'
 import schoolSeal from './assets/pnhs-seal.png'
-import smartMark from './assets/smart-mark.svg'
 import { AskSmart } from './components/AskSmart'
 import { EntryLayout } from './components/EntryLayout'
 import { LoadingStatus } from './components/LoadingStatus'
 import { PasswordField } from './components/PasswordField'
 import { ThemeToggle } from './components/ThemeToggle'
+import { WorkspaceStartup } from './components/WorkspaceStartup'
 import { Overview } from './Overview'
 import type { Year } from './Records'
 import { IntakeForm, ReleaseAudit, Requests, RequestStatusDialog } from './Requests'
@@ -18,6 +18,7 @@ import { useRemote } from './useRemote'
 
 const Planner = lazy(() => import('./Planner').then(module => ({ default: module.Planner })))
 const Records = lazy(() => import('./Records').then(module => ({ default: module.Records })))
+const DepEdFormTemplates = lazy(() => import('./Records').then(module => ({ default: module.DepEdFormTemplates })))
 const StaffDirectory = lazy(() => import('./StaffDirectory').then(module => ({ default: module.StaffDirectory })))
 const CognitoWorkspace = lazy(() => import('./components/CognitoPilot'))
 
@@ -46,17 +47,14 @@ function currentRoute(): { view: View; query: string } {
   return { view: Object.hasOwn(titles, name) ? name as View : 'overview', query }
 }
 
-function Brand({ sidebar = false, onClick }: { sidebar?: boolean; onClick?: () => void }) {
+function SidebarBrand({ onClick }: { onClick: () => void }) {
   return (
     <a className="brand" href="#/overview" aria-label="SMART home — Pateros National High School" onClick={onClick}>
-      {sidebar
-        ? <img className="brand-seal" src={schoolSeal} alt="" width={44} height={44} />
-        : <img className="brand-mark" src={smartMark} alt="" width={39} height={39} />}
+      <img className="brand-seal" src={schoolSeal} alt="" width={44} height={44} />
       <span className="brand-text">
-        {/* <strong className="brand-wordmark">SMART<span aria-hidden="true">.</span></strong> */}
-        <span className="brand-school">{sidebar ? <>
+        <span className="brand-school">
           <span>Pateros National</span><span>High School</span>
-        </> : 'Pateros National High School'}</span>
+        </span>
       </span>
     </a>
   )
@@ -155,7 +153,7 @@ function StaffDesk({ user, view: requestedView, query, onLogout }: {
     <div className="workspace" data-view={view}>
       <aside className={`workspace-sidebar ${menu ? 'sidebar-open' : ''}`} aria-label="Workspace navigation">
         <div className="sidebar-brand">
-          <Brand sidebar onClick={() => setMenu(false)} />
+          <SidebarBrand onClick={() => setMenu(false)} />
           <button className="icon-button mobile-nav" aria-label="Close navigation" onClick={() => setMenu(false)}><PanelLeftClose size={20} /></button>
         </div>
         <StaffNavigation role={user.role} view={view} onNavigate={() => setMenu(false)} />
@@ -188,6 +186,7 @@ function StaffDesk({ user, view: requestedView, query, onLogout }: {
               yearsLoading={schoolYears.busy && !schoolYears.data} onSelectYear={setAdviserYearId} />}
             {isRecordView(view) && <Records key={`${recordSelection?.yearId ?? ''}:${recordSelection?.sectionId ?? ''}`}
               user={user} view={view} schoolYears={schoolYears} preferredYearId={recordYearId} preferredSectionId={recordSelection?.sectionId} />}
+            {view === 'form-templates' && <DepEdFormTemplates />}
             {view === 'advisers' && user.role === 'registrar' && <StaffDirectory years={years} currentUserId={user.id} />}
             {view === 'releases' && <Requests key={query} initialQuery={query} />}
             {view === 'audit' && <ReleaseAudit />}
@@ -270,7 +269,7 @@ function SchoolApp() {
   }, [])
 
   if (!isStaffView(view)) return <Entry view={view} onLogin={setUser} initialError="" />
-  if (loading) return <LoadingStatus className="app-loading"><Brand /><p>Opening your workspace…</p></LoadingStatus>
+  if (loading) return <WorkspaceStartup />
   if (!user) return <Entry view="login" onLogin={setUser} initialError={error} />
   return <StaffDesk user={user} view={view} query={query} onLogout={() => { setSession(null); setUser(null); setError(''); window.location.hash = '#/overview' }} />
 }
@@ -291,7 +290,7 @@ function CognitoSchoolApp() {
 export default function App() {
   if (!usesCognito) return <SchoolApp />
   return (
-    <Suspense fallback={<LoadingStatus className="app-loading"><Brand /><p>Opening school sign-in…</p></LoadingStatus>}>
+    <Suspense fallback={<WorkspaceStartup />}>
       <CognitoSchoolApp />
     </Suspense>
   )

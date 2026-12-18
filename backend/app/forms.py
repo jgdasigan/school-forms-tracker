@@ -14,10 +14,11 @@ from . import academic
 from .auth import User, current_user, require_registrar
 from .db import Base, get_db
 from .form_documents import (
-    FORM_LABELS, MAX_OUTPUT_PAGES, MAX_RECORDS, MAX_TEMPLATE_BYTES, PDF_ERRORS,
+    FORM_LABELS, MAX_OUTPUT_PAGES, MAX_RECORDS, MAX_TEMPLATE_BYTES, PDF_ERRORS, TEMPLATE_TYPES,
     BuiltInTemplate, CustomTemplate, FieldRenderError, FormType, FormUploadBudgetRoute, LearnerReference, OverlayField,
-    PdfBudgetExceeded, PdfResponse, RecordId, TemplateError, TemplateMapping, TemplateStatus, built_in_template,
-    history_record_view, parse_template_mapping, prepare_template, record_view, render_pdf, sf9_record_view,
+    PdfBudgetExceeded, PdfResponse, RecordId, TemplateError, TemplateMapping, TemplateStatus, TemplateType,
+    built_in_template, built_in_template_preview, history_record_view, prepare_template, record_view, render_pdf,
+    sf9_record_view, upload_template_mapping,
 )
 
 Database = Annotated[Session, Depends(get_db)]
@@ -74,11 +75,11 @@ def pdf_download(
     )
 
 
-@router.get("/templates", response_model=dict[FormType, TemplateStatus])
+@router.get("/templates", response_model=dict[TemplateType, TemplateStatus])
 def template_status(db: Database, _user: Staff):
     status = {
-        form_type: TemplateStatus(configured=True, page_count=built_in_template(form_type).page_count)
-        for form_type in FORM_LABELS
+        form_type: TemplateStatus(configured=True, page_count=built_in_template_preview(form_type)[1])
+        for form_type in TEMPLATE_TYPES
     }
     for form_type, page_count, updated_at in db.execute(
         select(FormTemplate.form_type, FormTemplate.page_count, FormTemplate.updated_at)
@@ -89,23 +90,23 @@ def template_status(db: Database, _user: Staff):
 
 
 @router.get("/templates/{form_type}/preview", response_class=PdfResponse, response_model=None)
-def preview_template(form_type: FormType, db: Database, _user: Staff):
-    template = get_template(db, form_type)
+def preview_template(form_type: TemplateType, db: Database, _user: Staff):
+    template = db.get(FormTemplate, form_type)
     return PdfResponse(
-        template.pdf,
+        template.pdf if template else built_in_template_preview(form_type)[0],
         headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
     )
 
 
 @router.post("/templates/{form_type}", response_model=TemplateStatus)
 def upload_template(
-    form_type: FormType,
+    form_type: TemplateType,
     db: Database,
     _user: Registrar,
     template: Annotated[UploadFile, File()],
-    mapping: Annotated[str, Form()],
+    mapping: Annotated[str | None, Form()] = None,
 ):
-    layout = parse_template_mapping(mapping)
+    layout = upload_template_mapping(form_type, mapping)
     pdf = template.file.read(MAX_TEMPLATE_BYTES + 1)
     if len(pdf) > MAX_TEMPLATE_BYTES:
         raise HTTPException(413, "The PDF template must not exceed 5 MiB.")
@@ -117,7 +118,8 @@ def upload_template(
     updated_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
     insert = postgresql_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
     values = {
-        "pdf": printable_pdf, "mapping": layout.model_dump(), "page_count": page_count, "updated_at": updated_at,
+        "pdf": printable_pdf, "mapping": layout.model_dump() if layout else {}, "page_count": page_count,
+        "updated_at": updated_at,
     }
     db.execute(insert(FormTemplate).values(form_type=form_type, **values).on_conflict_do_update(
         index_elements=[FormTemplate.form_type], set_=values,
