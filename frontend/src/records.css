@@ -543,7 +543,13 @@
   border-bottom: 1px solid var(--rr-line);
 }
 .rr-setup-context > .picker-field { max-width: 16rem; }
-.rr-setup-context--class { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem; }
+.rr-setup-context--class {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .75rem;
+  padding-block-end: 0;
+  border-block-end: 0;
+}
 .rr-setup-context--class > .picker-field { max-width: none; }
 
 .rr-setup-disclosure {

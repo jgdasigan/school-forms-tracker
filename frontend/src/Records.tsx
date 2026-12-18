@@ -232,6 +232,7 @@ function WorkbookDropzone({ label, action, disabled, compact, includeSf1, onFile
   const { upload, pending } = action
   return <FileDropzone label={label} accept={includeSf1 ? '.xlsx,.xls' : '.xlsx'}
     formats={`${includeSf1 ? 'Excel (.xlsx) or SF1 (.xls)' : 'Excel (.xlsx)'} · Up to 5 MB`} compact={compact}
+    help={includeSf1 ? 'For an SF1 upload, select the school year and class shown in the workbook.' : undefined}
     disabled={disabled || Boolean(pending)} selectImmediately upload={upload} retry={upload?.retry}
     onFile={file => { if (file) onFile(file) }} />
 }
@@ -2306,7 +2307,10 @@ function SetupDialog({
               }} /> : sectionPicker}
           </fieldset>}
           {selectionStatus}
-          {!section && !selectionStatus && <SetupEmpty action={registrar && !year && (
+          {!section && workbookYear && <p className="rr-help">
+            Upload an SF1 or ECR workbook to create a section for this school year.
+          </p>}
+          {!section && !workbookYear && !selectionStatus && <SetupEmpty action={registrar && !year && (
             <button type="button" className="rr-button rr-button--secondary" onClick={() => showClassSetup(true)}>
               <Plus size={16} aria-hidden="true" /> Set up a school year
             </button>
@@ -2314,12 +2318,6 @@ function SetupDialog({
             {year ? 'No sections are available for this school year.' : 'A school year and section are required to upload a masterlist.'}{' '}
             {!registrar && 'Select another school year or ask the administrator to assign you a section.'}
           </SetupEmpty>}
-          {section && !useWorkbookClass && <div className="rr-buttons">
-            <button type="button" className="rr-button rr-button--secondary" disabled={busy}
-              onClick={() => void action.run('downloading', () => download(`/sections/${section.id}/masterlist`, `SMART-masterlist-${section.id}.xlsx`))}>
-              <ArrowDownToLine size={16} aria-hidden="true" /> Download class masterlist
-            </button>
-          </div>}
           <MasterlistActions section={section} workbookYear={workbookYear} onSection={id => {
             setUseWorkbookClass(false)
             onSection(id)

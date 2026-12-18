@@ -99,13 +99,16 @@ def read_sf1(
     validation.raise_if_invalid()
 
     workbook_year, grade, section = (value(class_row, column) for column in (20, 31, SECTION_COLUMN))
-    if workbook_year is not None and workbook_year != "":
+    if workbook_year not in (None, ""):
         try:
-            matched_year = parse_year_name(str(workbook_year))[0] == parse_year_name(school_year)[0]
+            sf1_year = parse_year_name(str(workbook_year))[0]
         except HTTPException:
-            matched_year = False
-        if not matched_year:
-            validation.add(CLASS_ROW, "school_year", "The SF1 school year does not match the selected year.", cell="T4")
+            validation.add(CLASS_ROW, "school_year", "Enter a school year such as 2025-2026 in the SF1.", cell="T4")
+        else:
+            if sf1_year != parse_year_name(school_year)[0]:
+                validation.add(
+                    CLASS_ROW, "school_year", f"The SF1 lists {sf1_year}; you selected {school_year}.", cell="T4",
+                )
     grade_text = _text(grade).removeprefix("grade ")
     grade_level = next((level for level in (7, 8, 9, 10) if grade == level or grade_text == str(level)), None)
     section_name = section.strip() if isinstance(section, str) else ""
@@ -113,13 +116,25 @@ def read_sf1(
         if grade_level is None:
             validation.add(CLASS_ROW, "grade_level", "Enter Grade 7, 8, 9, or 10.", cell="AE4")
         if not section_name:
-            validation.add(CLASS_ROW, "name", "Enter a section name.", cell="AM4")
+            validation.add(CLASS_ROW, "section", "Enter a section name.", cell="AM4")
     else:
-        if grade not in (None, "") and grade_level != target.grade_level:
-            validation.add(CLASS_ROW, "grade_level", "The SF1 grade level does not match the selected class.", cell="AE4")
+        if grade not in (None, ""):
+            if grade_level is None:
+                validation.add(CLASS_ROW, "grade_level", "Enter Grade 7, 8, 9, or 10.", cell="AE4")
+            elif grade_level != target.grade_level:
+                validation.add(
+                    CLASS_ROW, "grade_level",
+                    f"The SF1 lists Grade {grade_level}; you selected Grade {target.grade_level}.", cell="AE4",
+                )
         if section not in (None, "") and _text(section) != _text(target.section):
-            validation.add(CLASS_ROW, "name", "The SF1 section does not match the selected class.", cell="AM4")
-    validation.raise_if_invalid()
+            message = (
+                f"The SF1 lists {section_name[:160]}; you selected {target.section}."
+                if section_name else "Enter a section name."
+            )
+            validation.add(CLASS_ROW, "section", message, cell="AM4")
+    validation.raise_if_invalid(
+        "No rows were imported. Match the school year and class in the SF1, or correct the class details in the workbook.",
+    )
 
     learners = []
     for number, row in enumerate(cells, FIRST_LEARNER_ROW):

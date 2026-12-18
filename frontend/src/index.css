@@ -115,7 +115,7 @@ small { font-size: .79rem; }
 }
 .modal-heading { flex: 1; min-width: 0; display: grid; gap: .26rem; }
 .modal-heading h2 { font-size: clamp(1.05rem, 3vw, 1.35rem); line-height: 1.2; letter-spacing: -.026em; overflow-wrap: anywhere; }
-.modal-heading p { color: var(--muted); font-size: .83rem; line-height: 1.42; }
+.modal-heading p, .modal-description { color: var(--muted); font-size: .83rem; line-height: 1.42; }
 .modal-close {
   display: grid; flex: none; place-items: center; width: 34px; height: 34px;
   padding: 0; border: 0; border-radius: var(--radius-pill); color: var(--muted); background: transparent;

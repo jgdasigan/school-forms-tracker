@@ -4,9 +4,10 @@ import { UNSAFE_PortalProvider } from 'react-aria/PortalProvider'
 
 type ModalContent = ReactNode | ((dismiss: () => void) => ReactNode)
 
-export function Modal({ title, description, headerContent, children, footer, onClose, busy = false, wide = false, className }: {
+export function Modal({ title, description, descriptionPlacement = 'header', headerContent, children, footer, onClose, busy = false, wide = false, className }: {
   title: string
   description?: ReactNode
+  descriptionPlacement?: 'header' | 'body'
   headerContent?: ReactNode
   children: ModalContent
   footer?: ModalContent
@@ -18,6 +19,8 @@ export function Modal({ title, description, headerContent, children, footer, onC
   const ref = useRef<HTMLDialogElement>(null)
   const titleId = useId()
   const descriptionId = useId()
+  const descriptionInBody = descriptionPlacement === 'body'
+  const descriptionContent = description && <p className="modal-description" id={descriptionId}>{description}</p>
 
   useEffect(() => {
     const dialog = ref.current
@@ -51,7 +54,7 @@ export function Modal({ title, description, headerContent, children, footer, onC
       className={['modal', wide && 'modal--wide', className].filter(Boolean).join(' ')}
       aria-label={headerContent ? title : undefined}
       aria-labelledby={headerContent ? undefined : titleId}
-      aria-describedby={!headerContent && description ? descriptionId : undefined}
+      aria-describedby={descriptionContent && (descriptionInBody || !headerContent) ? descriptionId : undefined}
       onCancel={(event) => {
         event.preventDefault()
         event.stopPropagation()
@@ -62,13 +65,16 @@ export function Modal({ title, description, headerContent, children, footer, onC
         <div className="modal-heading">
           {headerContent ?? <>
             <h2 id={titleId}>{title}</h2>
-            {description && <p id={descriptionId}>{description}</p>}
+            {!descriptionInBody && descriptionContent}
           </>}
         </div>
         <button type="button" className="modal-close" aria-label="Close dialog" disabled={busy} onClick={dismiss}><X size={19} aria-hidden="true" /></button>
       </header>
       <UNSAFE_PortalProvider getContainer={() => ref.current}>
-        <div className="modal-body">{typeof children === 'function' ? children(dismiss) : children}</div>
+        <div className="modal-body">
+          {descriptionInBody && descriptionContent}
+          {typeof children === 'function' ? children(dismiss) : children}
+        </div>
         {footer && <footer className="modal-footer">{typeof footer === 'function' ? footer(dismiss) : footer}</footer>}
       </UNSAFE_PortalProvider>
     </dialog>

@@ -113,6 +113,21 @@ def test_sf1_class_inference_validates_before_creating_section(client, sf1_file)
     assert rejected.json()["detail"]["errors"][0]["cell"] == "AM4"
 
 
+def test_sf1_class_mismatch_shows_workbook_and_selected_values(client, sf1_file):
+    section = setup_section(client, grade_level=9, name="Ruby")
+    response = client.post(f"sections/{section}/masterlist", files={"file": sf1_file(school_year="2025 - 2026")})
+
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert "Match the school year and class in the SF1" in detail["message"]
+    assert [(issue["cell"], issue["message"]) for issue in detail["errors"]] == [
+        ("T4", "The SF1 lists 2025-2026; you selected 2026-2027."),
+        ("AE4", "The SF1 lists Grade 10; you selected Grade 9."),
+        ("AM4", "The SF1 lists Jade; you selected Ruby."),
+    ]
+    assert client.get(f"sections/{section}/students").json() == []
+
+
 def test_admin_can_replace_and_remove_an_assignment_without_moving_students(client):
     source = setup_section(client)
     year = client.get("years").json()[0]["id"]

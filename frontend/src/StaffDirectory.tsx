@@ -193,6 +193,7 @@ export function StaffDirectory({ schoolYears, currentUserId }: { schoolYears: Re
         onChange={directory.refresh} onClose={() => setAssignmentTarget(undefined)} />}
       {deleteTarget && <Modal title="Delete staff account?"
         description={`Delete ${deleteTarget.name} (${deleteTarget.email}) and remove their section assignments? Student records and audit history will be kept.`}
+        descriptionPlacement="body"
         onClose={() => setDeleteTarget(undefined)} busy={pendingId !== undefined} footer={dismiss => <>
           <button type="button" className="button secondary" onClick={dismiss} disabled={pendingId !== undefined} autoFocus>Cancel</button>
           <button type="button" className="button secondary rr-staff-danger" disabled={pendingId !== undefined}
