@@ -130,7 +130,11 @@ def test_staff_invitation_provisions_role_and_section_before_email(application, 
             "UserPoolId": pool_id, "Username": email, "MessageAction": "SUPPRESS", "UserAttributes": attributes,
         })
         stub.add_response("admin_add_user_to_group", {}, account | {"GroupName": "adviser"})
-        delivery = account | {"MessageAction": "RESEND", "DesiredDeliveryMediums": ["EMAIL"]}
+        delivery = account | {
+            "MessageAction": "RESEND",
+            "DesiredDeliveryMediums": ["EMAIL"],
+            "UserAttributes": [{"Name": "email", "Value": email}],
+        }
         if delivery_fails:
             stub.add_client_error("admin_create_user", "CodeDeliveryFailureException", expected_params=delivery)
         else:
@@ -162,6 +166,30 @@ def test_staff_invitations_and_directory_are_admin_only(application):
         assert client.post("staff/invitations", headers=headers, json=payload).status_code == status
         assert client.post("staff/invitations/subject/resend", headers=headers).status_code == status
         assert client.delete("staff/subject", headers=headers).status_code == status
+
+
+def test_admin_can_replace_and_remove_section_assignments_without_removing_records(application):
+    client, _ = application
+    source, _ = create_record(client)
+    year = client.get("years", headers=ADMIN).json()[0]["id"]
+    target = client.post("sections", headers=ADMIN, json={
+        "year_id": year, "name": "Jasmine", "grade_level": 9,
+    }).json()["id"]
+    assert client.get(f"sections/{source}/students?summary=true", headers=ADMIN).json() == {"has_records": True}
+    assert client.get(f"sections/{target}/students?summary=true", headers=ADMIN).json() == {"has_records": False}
+    assert client.get(f"sections/{target}/students?summary=true", headers=ADVISER).status_code == 404
+
+    endpoint = f"sections/{target}/adviser"
+    replace = {"adviser_id": "adviser-one", "expected_adviser_id": None, "replace_section_id": source}
+    assert client.put(endpoint, json=replace, headers=ADVISER).status_code == 403
+    assert client.put(endpoint, json=replace, headers=ADMIN).json()["adviser_id"] == "adviser-one"
+    sections = client.get("sections", headers=ADVISER).json()
+    assert [section["id"] for section in sections] == [target]
+    assert client.get(f"sections/{source}/students?summary=true", headers=ADMIN).json() == {"has_records": True}
+    assert client.put(endpoint, json=replace, headers=ADMIN).status_code == 409
+    remove = {"adviser_id": None, "expected_adviser_id": "adviser-one"}
+    assert client.put(endpoint, json=remove, headers=ADMIN).json()["adviser_id"] is None
+    assert client.get("sections", headers=ADVISER).json() == []
 
 
 def test_staff_deletion_revokes_existing_token_and_allows_cognito_retry(application, monkeypatch):

@@ -76,6 +76,33 @@ def setup_section(client, grade_level=7, name="A", adviser_id=2):
                   name=name, adviser_id=adviser_id)
 
 
+def test_admin_can_replace_and_remove_an_assignment_without_moving_students(client):
+    source = setup_section(client)
+    year = client.get("years").json()[0]["id"]
+    target = create(client, "sections", year_id=year, grade_level=8, name="B")
+    occupied = create(client, "sections", year_id=year, grade_level=8, name="C", adviser_id=3)
+    next_year = create(client, "years", name="2027-2028")
+    other_year = create(client, "sections", year_id=next_year, grade_level=8, name="B")
+
+    assert client.get(f"sections/{target}/students?summary=true").json() == {"has_records": False}
+    assert upload(client, f"sections/{source}/masterlist", ("lrn", "full_name"),
+                  [("012345678901", "Demo Learner")]).status_code == 200
+    assert client.get(f"sections/{source}/students?summary=true").json() == {"has_records": True}
+
+    replace = {"adviser_id": 2, "expected_adviser_id": None, "replace_section_id": source}
+    endpoint = f"sections/{target}/adviser"
+    assert client.put(endpoint, json=replace, headers={"x-test-user": "2"}).status_code == 403
+    assert client.put(f"sections/{occupied}/adviser", json=replace).status_code == 409
+    assert client.put(f"sections/{other_year}/adviser", json=replace).status_code == 409
+    assert client.put(endpoint, json=replace).json()["adviser_id"] == 2
+    assert client.get(f"sections/{source}/students?summary=true").json() == {"has_records": True}
+    assert client.get(f"sections/{target}/students?summary=true").json() == {"has_records": False}
+    assignments = {section["id"]: section["adviser_id"] for section in client.get("sections").json()}
+    assert assignments == {source: None, target: 2, occupied: 3, other_year: None}
+    assert client.put(endpoint, json={"adviser_id": None, "expected_adviser_id": 3}).status_code == 409
+    assert client.put(endpoint, json={"adviser_id": None, "expected_adviser_id": 2}).json()["adviser_id"] is None
+
+
 def test_onboarding_templates_and_scoped_corrections(client):
     section = setup_section(client)
     adviser = {"x-test-user": "2"}

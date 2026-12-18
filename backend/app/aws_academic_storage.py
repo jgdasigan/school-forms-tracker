@@ -272,6 +272,9 @@ class AcademicStore:
         for _, row in self.query(section_partition(section_id), ROSTER_PREFIX):
             yield row
 
+    def roster_has_records(self, section_id: int) -> bool:
+        return next(self._roster_rows(section_id), None) is not None
+
     def class_records(self, section_id: int) -> list[tuple[dict, dict]]:
         return sorted(
             self._records_for_roster(self._roster_rows(section_id)),

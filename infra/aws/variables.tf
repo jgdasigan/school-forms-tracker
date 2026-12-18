@@ -12,7 +12,7 @@ variable "name" {
 variable "aws_region" {
   description = "AWS Region for the API, Lambda, S3, and DynamoDB."
   type        = string
-  default     = "ap-southeast-1"
+  default     = "ap-southeast-2"
 }
 
 variable "frontend_origins" {

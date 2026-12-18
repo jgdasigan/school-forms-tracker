@@ -1789,79 +1789,134 @@ function SectionSetup({ formId, year, sections, sectionStatus, refresh, action }
   )
 }
 
-function StaffCreation({ formId, year, sections, refresh, action }: {
-  formId: string; year?: Year; sections: Section[]; refresh: () => void; action: SetupAction
+const adviserAccountTitle = 'Create an Adviser Account'
+
+export function AdviserAccountDialog({ years, preferredYearId, yearStatus, onClose, onStaffChange }: {
+  years: Year[]; preferredYearId?: number; yearStatus?: ReactNode; onClose: () => void; onStaffChange: () => void
 }) {
+  const action = useAction()
+  const formId = useId()
   const [role, setRole] = useState<User['role']>('adviser')
+  const [yearId, setYearId] = useState(preferredYearId)
   const [sectionId, setSectionId] = useState('')
-  const availableSections = sections.filter(section => section.adviser_id == null)
+  const year = years.find(entry => entry.id === yearId) ?? years.find(entry => entry.active) ?? years[0]
+  const sections = useRemote<Section[]>(role === 'adviser' && year ? `/sections?year_id=${year.id}` : undefined)
+  const sectionLoading = sections.busy && !sections.data
+  const sectionStatus = sectionLoading || sections.error
+    ? <RemoteStatus busy={sectionLoading} error={sections.error} onRetry={sections.refresh} />
+    : !year && yearStatus
+  const availableSections = sectionStatus ? [] : (sections.data ?? []).filter(section => section.adviser_id == null)
+  const selectedSection = availableSections.find(section => String(section.id) === sectionId)
   const busy = Boolean(action.pending)
+  const submitLabel = usesCognito ? 'Send email invitation' : 'Create account'
+  const busyLabel = usesCognito ? 'Sending…' : 'Creating…'
 
   function createStaff(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const form = event.currentTarget
     const fields = new FormData(form)
+    const assignment = role === 'adviser' ? selectedSection : undefined
     void action.run('creating staff', async () => {
       const request = jsonBody('POST', {
         first_name: String(fields.get('first_name')).trim(),
         last_name: String(fields.get('last_name')).trim(),
         email: String(fields.get('email')).trim(),
         role,
-        ...(role === 'adviser' && sectionId ? { section_id: Number(sectionId) } : {}),
+        ...(assignment ? { section_id: assignment.id } : {}),
       })
       const result = await api<{ invitation_sent: boolean; local_password: string | null }>('/staff/invitations', request)
         .catch((error: unknown) => {
-          if (error instanceof ApiError && error.status === 404) {
-            throw new Error('This SMART server does not have the staff invitation endpoint. Ask your administrator to check the API deployment.')
+          if (error instanceof ApiError) {
+            if (error.status === 404) {
+              throw new Error('This SMART server does not have the staff invitation endpoint. Ask your administrator to check the API deployment.')
+            }
+            if (error.status === 409 || error.status === 502) {
+              if (assignment) sections.refresh()
+              onStaffChange()
+            }
           }
           throw error
         })
       form.reset()
       setRole('adviser')
       setSectionId('')
-      const assigned = availableSections.find(section => String(section.id) === sectionId)
-      if (role === 'adviser' && assigned) refresh()
+      if (assignment) sections.refresh()
+      onStaffChange()
       return successful(result.invitation_sent ? invitationSentMessage : result.local_password
         ? `Local account created. Sign-in password: ${result.local_password}` : 'Local account created.')
     })
   }
   return (
-    <form id={formId} className="rr-form" onSubmit={createStaff}>
-      <div className="rr-field-row">
-        <label>First name<input name="first_name" required readOnly={busy} maxLength={120} autoComplete="given-name" /></label>
-        <label>Last name<input name="last_name" required readOnly={busy} maxLength={120} autoComplete="family-name" /></label>
+    <Modal title={adviserAccountTitle} wide onClose={onClose} busy={busy}
+      description={usesCognito ? 'Invite a staff member by school email. Cognito sends a temporary password.' : 'Create a local staff account and generate a sign-in password.'}
+      footer={dismiss => <>
+        {action.notice && <div className="rr-setup-feedback"><NoticeBox notice={action.notice} /></div>}
+        <div className="rr-setup-actions">
+          <button type="button" className="button secondary" onClick={dismiss} disabled={busy}>Done</button>
+          <button className="rr-button" type="submit" form={formId} disabled={busy} aria-busy={busy}>
+            <Plus size={16} aria-hidden="true" />
+            {busy ? busyLabel : submitLabel}
+          </button>
+        </div>
+      </>}>
+      <div className="rr-setup-modal-body">
+        <form id={formId} className="rr-form" onSubmit={createStaff}>
+          <div className="rr-field-row">
+            <label>First name<input name="first_name" required readOnly={busy} maxLength={120} autoComplete="given-name" /></label>
+            <label>Last name<input name="last_name" required readOnly={busy} maxLength={120} autoComplete="family-name" /></label>
+          </div>
+          <div className="rr-field-row">
+            <label>School email<input name="email" type="email" required readOnly={busy} maxLength={254} autoComplete="off" /></label>
+            <Dropdown label="Role" value={role} disabled={busy} onChange={value => {
+              setRole(value === 'registrar' ? 'registrar' : 'adviser')
+              setSectionId('')
+            }}
+              options={[
+                { value: 'adviser', label: staffRoleLabels.adviser },
+                { value: 'registrar', label: staffRoleLabels.registrar },
+              ]} />
+          </div>
+          {role === 'adviser' && <>
+            <div className="rr-field-row">
+              {year && <Dropdown label="School year" value={year.id} animateSelection disabled={busy}
+                options={years.map(entry => ({ value: entry.id, label: entry.name }))}
+                onChange={value => {
+                  setYearId(Number(value))
+                  setSectionId('')
+                }} />}
+              {!sectionStatus && <Dropdown label="Grade level & section (optional)" value={selectedSection?.id ?? ''}
+                disabled={busy || availableSections.length === 0} onChange={setSectionId}
+                options={availableSections.length ? [{ value: '', label: 'Leave unassigned' }, ...sectionChoices(availableSections)] : []}
+                placeholder={year ? 'No unassigned sections' : 'No school year available'} />}
+            </div>
+            {sectionStatus}
+          </>}
+        </form>
       </div>
-      <div className="rr-field-row">
-        <label>School email<input name="email" type="email" required readOnly={busy} maxLength={254} autoComplete="off" /></label>
-        <Dropdown label="Role" value={role} disabled={busy} onChange={value => {
-          setRole(value === 'registrar' ? 'registrar' : 'adviser')
-          setSectionId('')
-        }}
-          options={[
-            { value: 'adviser', label: staffRoleLabels.adviser },
-            { value: 'registrar', label: staffRoleLabels.registrar },
-          ]} />
-      </div>
-      {role === 'adviser' && <div className="rr-setup-field">
-        <Dropdown label="Grade level & section (optional)" value={sectionId}
-          disabled={busy || availableSections.length === 0} onChange={setSectionId}
-          options={availableSections.length ? [{ value: '', label: 'Leave unassigned' }, ...sectionChoices(availableSections)] : []}
-          placeholder={year ? 'No unassigned sections' : 'No school year available'} />
-        {year && <small className="rr-help">Showing sections for {year.name}</small>}
-      </div>}
-    </form>
+    </Modal>
   )
 }
 
-function HistoryImportActions({ action }: { action: SetupAction }) {
+function HistoryImport({ action }: { action: SetupAction }) {
   return (
-    <div className="rr-history-import">
-      <button className="rr-button rr-button--secondary" type="button" disabled={Boolean(action.pending)} onClick={() => void action.run('downloading', () => download('/history/template', 'SMART-prior-final-grades.xlsx'))}><ArrowDownToLine size={16} aria-hidden="true" /> Download template</button>
+    <>
+      <ol className="rr-import-steps">
+        <li>
+          <strong><button className="rr-inline-link" type="button" disabled={Boolean(action.pending)}
+            aria-label="Download the Excel template"
+            onClick={() => void action.run('downloading', () => download('/history/template', 'SMART-prior-final-grades.xlsx'))}>
+            Download
+          </button>{' the Excel template'}</strong>
+          <p>Use this workbook so the column headers match.</p>
+        </li>
+        <li><strong>Enter prior final grades</strong><p>Use the section IDs listed under Configure Grade Levels and Advisers.</p></li>
+        <li><strong>Upload the completed workbook</strong><p>Review the import result here before closing the dialog.</p></li>
+      </ol>
       <WorkbookDropzone label="Upload grades" action={action} onFile={file => void action.runUpload(file, 'importing', 'Importing historical grades…', async onUploadProgress => {
         const result = await api<{ created: number }>('/history/import', { method: 'POST', body: fileBody(file), onUploadProgress })
         return successful(`Prior final grades imported: ${result.created} learner records created.`)
       })} />
-    </div>
+    </>
   )
 }
 
@@ -2013,7 +2068,7 @@ const yearTile = { id: 'years', title: 'Setup A School Year', description: 'Crea
 const masterlistTile = { id: 'masterlist', title: 'Manage Student Masterlists', description: 'Upload a student masterlist to create or update learner profiles by LRN.', icon: FileSpreadsheet, tone: 'lavender', registrar: false } as const
 const setupTiles = [
   yearTile,
-  { id: 'accounts', title: 'Create an Adviser Account', description: 'Create a SMART account for an adviser or administrator.', icon: UserRoundPlus, tone: 'mint', registrar: true },
+  { id: 'accounts', title: adviserAccountTitle, description: 'Create a SMART account for an adviser or administrator.', icon: UserRoundPlus, tone: 'mint', registrar: true },
   { id: 'sections', title: 'Configure Grade Levels and Advisers', description: 'Set up grade level and sections and assign their advisers.', icon: UsersRound, tone: 'peach', registrar: true },
   { id: 'templates', title: 'Manage Form Templates', description: 'View, configure, or replace the official SF9 and SF10 templates.', icon: Settings2, tone: 'peach', registrar: true },
   masterlistTile,
@@ -2024,12 +2079,6 @@ type SetupTile = typeof setupTiles[number]
 const setupDialogCopy = {
   years: [
     { description: 'Create a school year or set a saved year as active.', submit: 'Create school year', pending: 'creating', busyLabel: 'Creating…', icon: Plus },
-  ],
-  accounts: [
-    {
-      description: usesCognito ? 'Invite a staff member by school email. Cognito sends a temporary password.' : 'Create a local staff account and generate a sign-in password.',
-      submit: usesCognito ? 'Send email invitation' : 'Create account', pending: 'creating staff', busyLabel: usesCognito ? 'Sending…' : 'Creating…', icon: Plus,
-    },
   ],
   sections: [
     { description: 'Add Grade 7–10 sections and assign their advisers.', submit: 'Create section', pending: 'creating section', busyLabel: 'Creating…', icon: Plus },
@@ -2066,7 +2115,7 @@ function SetupDialog({
   tile: entryTile, registrar, onClose, years, year, sections, section, yearPicker, yearStatus, sectionPicker, sectionStatus,
   onSection, refreshYears, refreshSections, refreshRoster, refreshDetails,
 }: SetupData & {
-  tile: SetupTile
+  tile: Exclude<SetupTile, { id: 'accounts' }>
   registrar: boolean
   onClose: () => void
 }) {
@@ -2226,7 +2275,6 @@ function SetupDialog({
           <YearSetup formId={formId} years={years} yearStatus={yearStatus} refresh={refreshYears} action={action} />
           {showYearSuccessBelowList && feedback}
         </>}
-        {tile.id === 'accounts' && <StaffCreation formId={formId} year={year} sections={sections} refresh={refreshSections} action={action} />}
         {tile.id === 'sections' && <>
           {yearControls}
           {year
@@ -2272,14 +2320,7 @@ function SetupDialog({
             }} />
         </>}
         {tile.id === 'history' && <>
-          <div className="rr-setup-mode" hidden={alternate}>
-            <ol className="rr-import-steps">
-              <li><strong>Download the Excel template</strong><p>Use the workbook provided below so the column headers match.</p></li>
-              <li><strong>Enter prior final grades</strong><p>Use the section IDs listed under Configure Grade Levels and Advisers.</p></li>
-              <li><strong>Upload the completed workbook</strong><p>Review the import result here before closing the dialog.</p></li>
-            </ol>
-            {importing && <HistoryImportActions action={action} />}
-          </div>
+          {importing && <div className="rr-setup-mode"><HistoryImport action={action} /></div>}
           <div className="rr-setup-mode" hidden={!alternate}>
             {yearControls}
             {selectionStatus}
@@ -2314,7 +2355,9 @@ function SchoolSetup({ registrar, ...props }: SetupData & { registrar: boolean }
           )
         })}
       </div>
-      {selected && <SetupDialog key={selected.id} tile={selected} registrar={registrar} onClose={() => setSelected(undefined)} {...props} />}
+      {selected?.id === 'accounts' ? <AdviserAccountDialog years={props.years} preferredYearId={props.year?.id}
+        yearStatus={props.yearStatus} onStaffChange={props.refreshSections} onClose={() => setSelected(undefined)} />
+        : selected && <SetupDialog key={selected.id} tile={selected} registrar={registrar} onClose={() => setSelected(undefined)} {...props} />}
     </>
   )
 }

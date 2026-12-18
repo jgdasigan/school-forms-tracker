@@ -80,6 +80,14 @@ def assign_adviser(id: int, data: SectionAssignment, user: Registrar, store: Sto
     section = store.section_for(user, id)
     if data.adviser_id is not None:
         aws_staff.require_adviser(data.adviser_id)
+    if "expected_adviser_id" in data.model_fields_set and section["adviser_id"] != data.expected_adviser_id:
+        raise HTTPException(409, "This section’s assignment has changed. Check the current assignments and try again.")
+    if data.replace_section_id is not None:
+        previous = store.section_for(user, data.replace_section_id)
+        if (previous["id"] == id or previous["year_id"] != section["year_id"] or data.adviser_id is None
+                or previous["adviser_id"] != data.adviser_id or section["adviser_id"] is not None):
+            raise HTTPException(409, "Choose an unassigned replacement in the same school year.")
+        mutation.put(section_key(previous["id"]), previous | {"adviser_id": None})
     section = section | {"adviser_id": data.adviser_id}
     mutation.put(section_key(id), section)
     mutation.commit()
@@ -87,8 +95,10 @@ def assign_adviser(id: int, data: SectionAssignment, user: Registrar, store: Sto
 
 
 @router.get("/sections/{id}/students")
-def section_students(id: int, user: Staff, store: Store):
+def section_students(id: int, user: Staff, store: Store, summary: bool = False):
     store.section_for(user, id)
+    if summary:
+        return {"has_records": store.roster_has_records(id)}
     return store.roster(id)
 
 

@@ -127,7 +127,7 @@ def test_directory_refresh_lease_serves_existing_snapshot_and_invalidation_reloa
     assert {user.id for user in aws_staff.directory()} == {"overlap", "adviser", "new"}
 
 
-def test_resend_uses_canonical_username_and_only_allows_pending_staff(groups, monkeypatch):
+def test_resend_uses_canonical_username_and_email_for_pending_staff(groups, monkeypatch):
     groups["adviser"][1].append(person("pending", "Pending", status="FORCE_CHANGE_PASSWORD"))
     groups["adviser"][1].append(person("unconfirmed", "Unconfirmed", status="UNCONFIRMED"))
     groups["adviser"][1].append(person("blocked", "Blocked", enabled=False, status="FORCE_CHANGE_PASSWORD"))
@@ -142,6 +142,7 @@ def test_resend_uses_canonical_username_and_only_allows_pending_staff(groups, mo
     assert sent == [{
         "UserPoolId": "us-east-1_pool", "Username": "username-pending",
         "MessageAction": "RESEND", "DesiredDeliveryMediums": ["EMAIL"],
+        "UserAttributes": [{"Name": "email", "Value": "pending@example.test"}],
     }]
 
 

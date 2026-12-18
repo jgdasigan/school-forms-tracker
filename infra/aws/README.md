@@ -8,7 +8,7 @@ The AWS workspace uses the same SMART screens as local development, with Cognito
 
 Install Terraform 1.7+, Python with pip, and AWS CLI v2. In **Billing and Cost Management → Free Tier**, check your active offers and credits. Set a zero-spend alert in **Budgets** if you haven't already.
 
-If your account uses the new AWS project experience, check **AWS Settings → Project → Additional Info → Region** and use that region in `terraform.tfvars`. An organization's service control policy can explicitly deny requests in other regions, even for an administrator.
+SMART defaults to `ap-southeast-2` (Sydney). If your account uses the AWS project experience, confirm the approved region under **AWS Settings → Project → Additional Info → Region**. Use the same region in `terraform.tfvars`, regional deployment policy ARNs, and any `aws:RequestedRegion` condition on that policy. An organization's service control policy can explicitly deny requests in other regions, even for an administrator.
 
 Sign in to the AWS account where you want the stack and set `$env:AWS_PROFILE = "my-profile"` in the PowerShell terminal that will run Terraform:
 
@@ -23,7 +23,7 @@ aws sts get-caller-identity
 Copy-Item terraform.tfvars.example terraform.tfvars
 ```
 
-In `terraform.tfvars`, set `aws_region` to your allowed region and adjust the `name` prefix if needed. Leave `frontend_origins` empty and `cognito` commented out for the first deployment. Then run:
+In `terraform.tfvars`, confirm `aws_region` and adjust the `name` prefix if needed. An existing `terraform.tfvars` overrides the default in `variables.tf`. Leave `frontend_origins` empty and `cognito` commented out for the first health-check deployment. Then run:
 
 ```powershell
 python package_lambda.py
@@ -51,7 +51,7 @@ If `UpdateFunctionCode` reports `Signature expired`, check that your system cloc
 - **Invitation email:** Configure email delivery in the pool and make sure any custom invitation template includes both `{username}` and `{####}`. Add the Amplify sign-in URL to the template so recipients know where to use the temporary password. Cognito generates the password and controls its expiry. After bootstrapping, admins invite staff from **School Data Management** and can resend pending invitations in **Grade Level Advisers**, which generates a fresh temporary password and restarts its validity period. SMART shows invited users as pending until they complete the first-login password change; existing confirmed accounts show as active.
 - **Account deletion:** In **Grade Level Advisers**, an administrator can delete another staff account. SMART revokes access and clears section assignments before deleting the Cognito identity, so an existing API access token cannot be reused. Student records and audit history are retained. If the Cognito step fails, retry from the directory; the account remains blocked in SMART.
 
-Set the pool ID and app client ID in the `cognito` object in `terraform.tfvars`. Leave `authorization_scope` unset for this flow: Cognito issues `aws.cognito.signin.user.admin` on access tokens from direct sign-in. Despite its name, this scope does not grant a SMART or AWS administrator role.
+For a single-region deployment, create Amplify and Cognito in the same AWS region as the Terraform stack. Set the pool ID and app client ID in the `cognito` object in `terraform.tfvars`. Leave `authorization_scope` unset for this flow: Cognito issues `aws.cognito.signin.user.admin` on access tokens from direct sign-in. Despite its name, this scope does not grant a SMART or AWS administrator role.
 
 In the Amplify production environment, set these public build variables. Redeploy the frontend after the backend cutover checks pass:
 

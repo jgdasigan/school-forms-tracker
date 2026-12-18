@@ -17,7 +17,7 @@ export type PickerFieldProps = {
 
 export function Dropdown({
   label, 'aria-label': ariaLabel, name, className = '', options, value, defaultValue, onChange,
-  required, disabled, placeholder = 'Select an option', animateSelection = false,
+  required, disabled, placeholder = 'Select an option', animateSelection = false, compact = false,
 }: PickerFieldProps & {
   options: readonly Choice[]
   value?: string | number
@@ -25,14 +25,15 @@ export function Dropdown({
   onChange?: (value: string) => void
   placeholder?: string
   animateSelection?: boolean
+  compact?: boolean
 }) {
   return (
-    <Select aria-label={ariaLabel} className={`picker-field picker-select ${className}`} name={name}
+    <Select aria-label={ariaLabel} className={`picker-field picker-select${compact ? ' picker-select--compact' : ''} ${className}`} name={name}
       isRequired={required} isDisabled={disabled} placeholder={placeholder}
       value={value === undefined ? undefined : options.some(option => String(option.value) === String(value)) ? String(value) : null}
       defaultValue={defaultValue === undefined ? undefined : String(defaultValue)}
       onChange={key => onChange?.(key === null ? '' : String(key))}>
-      <DropdownContent label={label} options={options} animateSelection={animateSelection} />
+      <DropdownContent label={label} options={options} animateSelection={animateSelection} compact={compact} />
     </Select>
   )
 }
@@ -88,8 +89,8 @@ function renderPickerOption(option: Choice) {
   </ListBoxItem>
 }
 
-function DropdownContent({ label, options, animateSelection = false }: {
-  label?: ReactNode; options: readonly Choice[]; animateSelection?: boolean
+function DropdownContent({ label, options, animateSelection = false, compact = false }: {
+  label?: ReactNode; options: readonly Choice[]; animateSelection?: boolean; compact?: boolean
 }) {
   return (
     <>
@@ -101,7 +102,7 @@ function DropdownContent({ label, options, animateSelection = false }: {
         </SelectValue>
         <ChevronDown size={16} aria-hidden="true" />
       </Button>
-      <Popover className="picker-popover picker-options" placement="bottom start">
+      <Popover className={compact ? 'picker-popover picker-options picker-options--compact' : 'picker-popover picker-options'} placement="bottom start">
         <ListBox className="picker-list" items={toPickerItems(options)}>
           {renderPickerOption}
         </ListBox>

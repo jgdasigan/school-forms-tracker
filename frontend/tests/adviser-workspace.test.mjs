@@ -16,7 +16,7 @@ after(() => vite.close())
 
 const { StaffNavigation, accessibleStaffView } = await vite.ssrLoadModule('/src/StaffNavigation.tsx')
 const { answerSmartQuestion } = await vite.ssrLoadModule('/src/askSmart.ts')
-const { filterStaffDirectory } = await vite.ssrLoadModule('/src/staffDirectoryData.ts')
+const { filterStaffDirectory, groupStaffSections } = await vite.ssrLoadModule('/src/staffDirectoryData.ts')
 const { academicRecordLink, academicRecordSelection } = await vite.ssrLoadModule('/src/academicNavigation.ts')
 const { Overview } = await vite.ssrLoadModule('/src/Overview.tsx')
 const { ReleaseAudit, Requests } = await vite.ssrLoadModule('/src/Requests.tsx')
@@ -88,6 +88,25 @@ test('staff search combines name, email, and section with the selected grade', (
   assert.deepEqual(filterStaffDirectory(people, 'Sampaguita', 'all', 2), [])
   assert.deepEqual(filterStaffDirectory(people, '', '8', 1), [])
   assert.deepEqual(filterStaffDirectory(people, '', 'unassigned', 2), [])
+})
+
+test('staff assignment choices group sections by grade within the selected academic year', () => {
+  const person = { name: 'Test Adviser', email: 'adviser@school.test', role: 'adviser', sections: [
+    { id: 1, year_id: 1, grade_level: 8, name: 'Jade' },
+    { id: 2, year_id: 2, grade_level: 7, name: 'Jade' },
+    { id: 3, year_id: 2, grade_level: 7, name: 'Ruby' },
+    { id: 4, year_id: 2, grade_level: 8, name: 'Pearl' },
+    { id: 5, year_id: 2, grade_level: 8, name: 'Jade' },
+  ] }
+  assert.deepEqual(groupStaffSections(person.sections), [
+    { gradeLevel: 7, sectionNames: ['Jade', 'Ruby'] },
+    { gradeLevel: 8, sectionNames: ['Jade', 'Pearl'] },
+  ])
+  const [currentYear] = filterStaffDirectory([person], '', 'all', 2)
+  assert.deepEqual(groupStaffSections(currentYear.sections)[1], { gradeLevel: 8, sectionNames: ['Pearl', 'Jade'] })
+  const [singleGrade] = filterStaffDirectory([person], '', '7', 2)
+  assert.deepEqual(groupStaffSections(singleGrade.sections), [{ gradeLevel: 7, sectionNames: ['Jade', 'Ruby'] }])
+  assert.deepEqual(groupStaffSections([]), [])
 })
 
 test('adviser dashboard shows the selected academic year and opens records for that year', () => {

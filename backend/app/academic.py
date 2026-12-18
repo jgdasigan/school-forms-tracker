@@ -319,6 +319,8 @@ class SectionCreate(Input):
 
 class SectionAssignment(Input):
     adviser_id: Annotated[int, Field(gt=0)] | None
+    expected_adviser_id: Annotated[int, Field(gt=0)] | None = None
+    replace_section_id: Annotated[int, Field(gt=0)] | None = None
 
 
 class MasterlistRow(Input):
@@ -679,14 +681,33 @@ def _validate_adviser(db: Session, adviser_id: int | None):
 def assign_adviser(id: int, data: SectionAssignment, user: Registrar, db: Db):
     section = _section_for_user(db, user, id)
     _validate_adviser(db, data.adviser_id)
-    section.adviser_id = data.adviser_id
+    if "expected_adviser_id" in data.model_fields_set and section.adviser_id != data.expected_adviser_id:
+        raise HTTPException(409, "This section’s assignment has changed. Check the current assignments and try again.")
+    if data.replace_section_id is not None:
+        previous = _section_for_user(db, user, data.replace_section_id)
+        if (previous.id == id or previous.year_id != section.year_id or data.adviser_id is None
+                or previous.adviser_id != data.adviser_id or section.adviser_id is not None):
+            raise HTTPException(409, "Choose an unassigned replacement in the same school year.")
+        _update_section_adviser(db, previous, None)
+    _update_section_adviser(db, section, data.adviser_id)
     _commit(db)
     return _section_view(section)
 
 
+def _update_section_adviser(db: Session, section: Section, adviser_id: int | None):
+    result = db.execute(update(Section).where(
+        Section.id == section.id, Section.adviser_id == section.adviser_id,
+    ).values(adviser_id=adviser_id))
+    if result.rowcount != 1:
+        db.rollback()
+        raise HTTPException(409, "This section’s assignment has changed. Check the current assignments and try again.")
+
+
 @router.get("/sections/{id}/students")
-def section_students(id: int, user: Staff, db: Db):
+def section_students(id: int, user: Staff, db: Db, summary: bool = False):
     _section_for_user(db, user, id)
+    if summary:
+        return {"has_records": db.scalar(select(Enrollment.id).where(Enrollment.section_id == id).limit(1)) is not None}
     return [_enrollment_summary(enrollment, student) for enrollment, student in _class_records(db, id)]
 
 

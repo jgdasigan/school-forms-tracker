@@ -574,8 +574,14 @@ details.rr-setup-disclosure > div { padding: .25rem .75rem .65rem; }
 .rr-import-steps li { padding-inline-start: .2rem; font-size: .87rem; }
 .rr-import-steps li::marker { color: var(--rr-accent); font-weight: 750; }
 .rr-import-steps p { color: var(--rr-muted); margin-top: .2rem; }
-.rr-history-import { display: grid; gap: .75rem; }
-.rr-history-import > button { justify-self: start; }
+.rr-import-steps button.rr-inline-link {
+  background: none;
+  border: 0;
+  cursor: pointer;
+  font: inherit;
+  padding: 0;
+}
+.rr-import-steps button:disabled { cursor: not-allowed; opacity: .58; }
 .rr-template-kind { max-inline-size: 15rem; }
 
 .rr-template-layout {
@@ -866,21 +872,24 @@ details.rr-setup-disclosure > div { padding: .25rem .75rem .65rem; }
   align-items: flex-end;
 }
 
-.rr-staff-year {
+.rr-staff-year,
+.rr-staff-add {
   flex: 0 1 13rem;
   margin-inline-start: auto;
 }
 
+.rr-staff-add { min-block-size: 42px; }
+
 .rr-staff-filters {
+  align-items: flex-end;
   display: flex;
   flex-wrap: wrap;
   gap: 12px;
 }
 
-.rr-staff-filters > .picker-field { flex: 1 1 12rem; }
-.rr-staff-filters > .picker-field:first-child { flex-basis: 18rem; }
+.rr-staff-search { flex: 1 1 18rem; }
+.rr-staff-grade { flex: 0 1 9rem; }
 .rr-staff-table { min-width: 44rem; }
-.rr-staff-table tbody :is(th, td) { vertical-align: middle; }
 .rr-staff-table tbody th { color: var(--rr-ink); font-size: .85rem; }
 .rr-staff-empty {
   display: grid;
@@ -890,10 +899,13 @@ details.rr-setup-disclosure > div { padding: .25rem .75rem .65rem; }
   color: var(--rr-muted);
   text-align: center;
 }
-.rr-staff-table ul { display: grid; gap: .45rem; list-style: none; padding: 0; margin: 0; }
 .rr-staff-name { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .rr-staff-actions.icon-button { border: 0; background: transparent; width: 32px; min-height: 32px; }
 .rr-staff-actions.icon-button:hover:not(:disabled) { background: var(--rr-tinted); }
+.rr-staff-assignment-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.rr-staff-assignment-actions--end { justify-content: flex-end; }
+.rr-staff-assignment-list li { flex-wrap: wrap; }
+.rr-staff-assignment-list li:last-child { border-bottom: 0; }
 .rr-staff-danger { color: var(--error); }
 .rr-badge.rr-staff-active { background: var(--rr-success-soft); color: var(--rr-success); }
 
@@ -948,7 +960,10 @@ details.rr-setup-disclosure > div { padding: .25rem .75rem .65rem; }
   text-align: left;
 }
 
-.rr-staff-table thead th { text-align: center; vertical-align: middle; }
+.rr-staff-table :is(th, td) { vertical-align: middle; }
+.rr-staff-table :is(th, td):nth-child(n + 3) { text-align: center; }
+.rr-staff-table :is(th, td):nth-child(n + 3):nth-child(n + 1):not(:last-child) { padding-inline: 0 24px; }
+.rr-staff-table .picker-select--compact { margin-inline: auto; }
 
 .rr-table th {
   background: var(--rr-surface);

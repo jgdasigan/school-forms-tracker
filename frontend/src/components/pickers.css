@@ -25,6 +25,19 @@
   text-align: start;
 }
 .picker-select-button { justify-content: space-between; }
+.picker-select--compact {
+  inline-size: fit-content;
+  max-inline-size: 13rem;
+}
+.picker-select--compact .picker-control {
+  min-block-size: 28px;
+  padding: .15rem .4rem;
+}
+.picker-select--compact .picker-control > svg {
+  flex: none;
+  inline-size: 13px;
+  block-size: 13px;
+}
 .picker-selection { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .picker-selection[data-placeholder] { color: var(--muted); font-weight: 400; }
 @media (prefers-reduced-motion: no-preference) {
@@ -111,6 +124,7 @@
   box-shadow: var(--popup-shadow);
 }
 .picker-options { width: var(--trigger-width); min-width: min(10rem, calc(100vw - 1.25rem)); }
+.picker-options--compact { width: max-content; min-width: var(--trigger-width); }
 .picker-list {
   display: grid;
   align-content: start;
@@ -133,6 +147,7 @@
   font-size: .84rem;
   overflow-wrap: anywhere;
 }
+.picker-options--compact .picker-option { min-height: 28px; padding: .2rem .4rem; }
 .picker-option[data-focused], .picker-option[data-hovered] { background: var(--surface-alt); }
 .picker-option[data-focus-visible] { box-shadow: inset 0 0 0 1px var(--focus-ring); }
 .picker-option[data-selected] { background: var(--accent-soft); color: var(--accent); font-weight: 700; }

@@ -53,6 +53,8 @@ class SectionCreate(Input):
 
 class SectionAssignment(Input):
     adviser_id: AdviserSubject | None
+    expected_adviser_id: AdviserSubject | None = None
+    replace_section_id: Annotated[int, Field(gt=0)] | None = None
 
 
 class MasterlistRow(Input):

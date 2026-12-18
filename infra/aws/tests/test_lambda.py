@@ -107,7 +107,10 @@ class LambdaWorkspaceTests(unittest.TestCase):
         self.assertEqual(response["statusCode"], 201)
         self.assertEqual(json.loads(response["body"]), {"invitation_sent": True, "local_password": None})
         client.admin_add_user_to_group.assert_called_once_with(**account, GroupName="adviser")
-        client.admin_create_user.assert_called_with(**account, MessageAction="RESEND", DesiredDeliveryMediums=["EMAIL"])
+        client.admin_create_user.assert_called_with(
+            **account, MessageAction="RESEND", DesiredDeliveryMediums=["EMAIL"],
+            UserAttributes=[{"Name": "email", "Value": "adviser@example.com"}],
+        )
         directory.return_value.invalidate.assert_called_once_with()
 
     def test_workspace_rejects_unverified_and_unassigned_users(self):

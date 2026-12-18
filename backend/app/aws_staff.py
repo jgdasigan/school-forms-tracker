@@ -103,9 +103,12 @@ def _error_code(error: ClientError | BotoCoreError) -> str:
     return error.response["Error"]["Code"] if isinstance(error, ClientError) else type(error).__name__
 
 
-def _send_invitation(account: dict[str, str], *, newly_created: bool = False) -> StaffInvitationResult:
+def _send_invitation(account: dict[str, str], *, email: str, newly_created: bool = False) -> StaffInvitationResult:
     try:
-        cognito_client().admin_create_user(**account, MessageAction="RESEND", DesiredDeliveryMediums=["EMAIL"])
+        cognito_client().admin_create_user(
+            **account, MessageAction="RESEND", DesiredDeliveryMediums=["EMAIL"],
+            UserAttributes=[{"Name": "email", "Value": email}],
+        )
     except (ClientError, BotoCoreError) as error:
         logger.warning("Cognito invitation failed: %s", _error_code(error))
         if newly_created:
@@ -173,7 +176,7 @@ def invite_staff(data: StaffInvitation, _staff: Registrar):
             mutation.commit()
         except (HTTPException, ClientError, BotoCoreError) as error:
             raise HTTPException(409, "The account was created, but the section assignment couldn’t be confirmed. Review its assignment, then resend the invitation from Grade Level Advisers.") from error
-    return _send_invitation(account, newly_created=True)
+    return _send_invitation(account, email=email, newly_created=True)
 
 
 @router.get("/staff/directory", response_model=list[StaffDirectoryEntry])
@@ -225,7 +228,10 @@ def resend_invitation(subject: str, _staff: Registrar):
     member = _staff_member(subject)
     if not member.can_resend or staff_access_revoked(subject):
         raise HTTPException(409, "Only enabled accounts waiting for their first sign-in can receive another invitation.")
-    return _send_invitation({"UserPoolId": os.environ["SMART_COGNITO_POOL_ID"], "Username": member.username})
+    return _send_invitation(
+        {"UserPoolId": os.environ["SMART_COGNITO_POOL_ID"], "Username": member.username},
+        email=member.profile.email,
+    )
 
 
 @router.delete("/staff/{id}", status_code=204)

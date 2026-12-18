@@ -8,6 +8,17 @@ export type StaffDirectoryEntry = User & {
   sections: { id: number; year_id: number; grade_level: number; name: string }[]
 }
 
+export function groupStaffSections(sections: StaffDirectoryEntry['sections']) {
+  const namesByGrade = new Map<number, Set<string>>()
+  for (const { grade_level, name } of sections) {
+    const names = namesByGrade.get(grade_level)
+    if (names) names.add(name)
+    else namesByGrade.set(grade_level, new Set([name]))
+  }
+  return [...namesByGrade].sort(([first], [second]) => first - second)
+    .map(([gradeLevel, names]) => ({ gradeLevel, sectionNames: [...names] }))
+}
+
 export function filterStaffDirectory(people: StaffDirectoryEntry[], search: string, grade: string, yearId?: number) {
   const words = search.toLowerCase().trim().split(/\s+/).filter(Boolean)
 
