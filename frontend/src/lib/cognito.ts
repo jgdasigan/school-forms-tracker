@@ -2,7 +2,7 @@ import { Amplify } from 'aws-amplify'
 import { confirmSignIn, fetchAuthSession, signIn, signOut, type SignInOutput } from 'aws-amplify/auth'
 import { cognitoUserPoolsTokenProvider } from 'aws-amplify/auth/cognito'
 import { sessionStorage } from 'aws-amplify/utils'
-import { ApiError, api } from '../api'
+import { ApiError, api, clearStaffReadCache } from '../api'
 
 export const attributeLabels = {
   email: 'Email address',
@@ -42,6 +42,7 @@ function getStep(result: SignInOutput): CognitoStep {
 }
 
 export async function beginCognitoSignIn(email: string, password: string) {
+  clearStaffReadCache()
   configureCognito()
   return getStep(await signIn({ username: email.trim(), password, options: { authFlowType: 'USER_SRP_AUTH' } }))
 }
@@ -64,7 +65,10 @@ export class CognitoSessionMissing extends ApiError {
 
 export async function cognitoApi<T>(path: string, options?: RequestInit): Promise<T> {
   const token = await loadCognitoAccessToken()
-  if (!token) throw new CognitoSessionMissing()
+  if (!token) {
+    clearStaffReadCache()
+    throw new CognitoSessionMissing()
+  }
   const headers = new Headers(options?.headers)
   headers.set('Authorization', `Bearer ${token}`)
   return api<T>(path, { ...options, headers })
@@ -73,4 +77,5 @@ export async function cognitoApi<T>(path: string, options?: RequestInit): Promis
 export async function endCognitoSession() {
   configureCognito()
   await signOut()
+  clearStaffReadCache()
 }

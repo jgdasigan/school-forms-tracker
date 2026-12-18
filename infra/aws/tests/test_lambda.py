@@ -87,6 +87,29 @@ class LambdaWorkspaceTests(unittest.TestCase):
     def test_unknown_routes_remain_closed(self):
         self.assertEqual(invoke("/api/unknown-route", "access", groups="[admin]")["statusCode"], 404)
 
+    @patch("app.aws_staff.cognito_client")
+    def test_staff_invitation_route_reaches_cognito_only_for_registrars(self, client_factory):
+        path = "/api/staff/invitations"
+        request = {"method": "POST", "body": {
+            "first_name": "Test", "last_name": "Adviser", "email": "adviser@example.com", "role": "adviser",
+        }}
+        self.assertEqual(invoke(path, **request)["statusCode"], 401)
+        self.assertEqual(invoke(path, "access", groups="[adviser]", **request)["statusCode"], 403)
+        client_factory.assert_not_called()
+
+        client = client_factory.return_value
+        account = {"UserPoolId": "us-east-1_pool", "Username": "test-adviser"}
+        client.admin_create_user.return_value = {"User": {
+            "Username": account["Username"], "Attributes": [{"Name": "sub", "Value": "adviser-sub"}],
+        }}
+        with patch("app.aws_staff.DirectoryStore") as directory:
+            response = invoke(path, "access", groups="[admin]", **request)
+        self.assertEqual(response["statusCode"], 201)
+        self.assertEqual(json.loads(response["body"]), {"invitation_sent": True, "local_password": None})
+        client.admin_add_user_to_group.assert_called_once_with(**account, GroupName="adviser")
+        client.admin_create_user.assert_called_with(**account, MessageAction="RESEND", DesiredDeliveryMediums=["EMAIL"])
+        directory.return_value.invalidate.assert_called_once_with()
+
     def test_workspace_rejects_unverified_and_unassigned_users(self):
         for path in ("/api/auth/me", "/api/years", "/api/staff", "/api/sections", "/api/planner/overview",
                      "/api/planner/lessons/event/1", "/api/forms/templates", "/api/requests", "/api/release-audit"):

@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { ArrowRight, ArrowUpRight, Check, ClipboardList, Copy, Download, Eye, FileText, Plus, Search, X } from 'lucide-react'
-import { api, apiBlob, ApiError, download } from './api'
+import { api, apiBlob, ApiError, cachedStaffRead, download, refreshStaffRead } from './api'
 import type { DateRange } from './components/DateTimePickers'
 import { FilePreview, FilePreviewModal } from './components/FilePreviewModal'
 import { LearnerMatchIndicator } from './components/LearnerMatchIndicator'
@@ -91,7 +91,8 @@ export function ReleaseAudit({ revision = 0, requestDetailsOpen = false, onOpenT
   }
   const path = `/release-audit?${params}`
   const current = result?.path === path && result.attempt === attempt && result.revision === revision ? result : undefined
-  const rows = current?.rows
+  const cached = cachedStaffRead<ReleaseEntry[]>(path)
+  const rows = current?.rows ?? cached?.data
 
   useEffect(() => {
     const request = new AbortController()
@@ -101,7 +102,7 @@ export function ReleaseAudit({ revision = 0, requestDetailsOpen = false, onOpenT
         .catch(error => {
           if (!request.signal.aborted) setResult({ path, attempt, revision, error: (error as Error).message })
         })
-    }, query ? 250 : 0)
+    }, query && !cachedStaffRead(path)?.fresh ? 250 : 0)
     return () => { window.clearTimeout(timer); request.abort() }
   }, [path, query, attempt, revision])
 
@@ -123,11 +124,11 @@ export function ReleaseAudit({ revision = 0, requestDetailsOpen = false, onOpenT
         </Suspense>
         {range && <button type="button" className="button text" onClick={() => { setRange(null); setPage(0) }}>Clear dates</button>}
       </div>}
-      {!current ? <LoadingStatus>Loading release log…</LoadingStatus>
-        : current.error ? <div className="notice error" role="alert">{current.error}
-          <button type="button" className="button text" onClick={() => setAttempt(value => value + 1)}>Retry</button>
+      {current?.error ? <div className="notice error" role="alert">{current.error}
+          <button type="button" className="button text" onClick={() => { refreshStaffRead(path); setAttempt(value => value + 1) }}>Retry</button>
         </div>
-        : rows?.length ? <div className="release-audit-scroll">
+        : !rows ? <LoadingStatus>Loading release log…</LoadingStatus>
+        : rows.length ? <div className="release-audit-scroll">
           <table className="release-audit-table" data-compact={compact || undefined}>
             <thead><tr>{embedded && <th scope="col">Queue #</th>}<th scope="col" hidden={compact}>Reference</th><th scope="col">Release date</th>
               <th scope="col">Releasing staff member</th><th scope="col">Recipient</th>
@@ -155,7 +156,7 @@ export function ReleaseAudit({ revision = 0, requestDetailsOpen = false, onOpenT
           <p>{query || range ? 'Try another search or date range.' : 'Release details appear here automatically when a request is marked Released.'}</p>
         </div>}
       {(page > 0 || (rows?.length ?? 0) > pageSize) && <div className="pagination">
-        <button type="button" className="button secondary" disabled={!page || !current} onClick={() => setPage(value => value - 1)}>Previous</button>
+        <button type="button" className="button secondary" disabled={!page || !rows} onClick={() => setPage(value => value - 1)}>Previous</button>
         <span>Page {page + 1}</span>
         <button type="button" className="button secondary" disabled={(rows?.length ?? 0) <= pageSize} onClick={() => setPage(value => value + 1)}>Next</button>
       </div>}
@@ -886,8 +887,6 @@ function Ticket({ item, onClose, onUpdate, onDeliveryPublished, layout = 'summar
   updateStatusHref?: string
 }) {
   const [error, setError] = useState('')
-  const [history, setHistory] = useState<EventItem[]>()
-  const [historyError, setHistoryError] = useState('')
   const [historyAttempt, setHistoryAttempt] = useState(0)
   const [historyAction, setHistoryAction] = useState<HistoryAction>()
   const [releaseDialog, setReleaseDialog] = useState<{ description?: string }>()
@@ -900,21 +899,13 @@ function Ticket({ item, onClose, onUpdate, onDeliveryPublished, layout = 'summar
   const next = nextStatus[item.status]
   const allowedStatuses = item.allowed_statuses ?? (next ? [next] : [])
   const released = item.status === 'Released'
+  const { data: history, error: historyError, refresh: refreshHistory } = useRemote<EventItem[]>(
+    `/requests/${item.id}/history`, historyAttempt,
+  )
 
   useEffect(() => {
     if (layout === 'sidebar') closeTrigger.current?.focus({ preventScroll: true })
   }, [layout])
-
-  useEffect(() => {
-    const controller = new AbortController()
-    setHistoryError('')
-    api<EventItem[]>(`/requests/${item.id}/history`, { signal: controller.signal }).then(events => {
-      if (!controller.signal.aborted) setHistory(events)
-    }).catch((issue: Error) => {
-      if (!controller.signal.aborted) setHistoryError(issue.message)
-    })
-    return () => controller.abort()
-  }, [item.id, item.status, historyAttempt])
 
   async function run(action: () => Promise<void>) {
     setError('')
@@ -963,8 +954,8 @@ function Ticket({ item, onClose, onUpdate, onDeliveryPublished, layout = 'summar
       } else {
         onUpdate(await api<RequestItem>(path, { method: 'DELETE' }))
       }
-      setHistoryAttempt(value => value + 1)
     }
+    setHistoryAttempt(value => value + 1)
     return true
   }
 
@@ -1004,7 +995,7 @@ function Ticket({ item, onClose, onUpdate, onDeliveryPublished, layout = 'summar
       <ArrowRight size={15} aria-hidden="true" />
     </button>
   const historyNotice = historyError && <p className="notice error" role="alert">
-    {historyError}{' '}<button className="button text" type="button" onClick={() => setHistoryAttempt(value => value + 1)}>Retry</button>
+    {historyError}{' '}<button className="button text" type="button" onClick={refreshHistory}>Retry</button>
   </p>
   const feedback = <>
     {error && <p className="notice error" role="alert">{error}</p>}
@@ -1027,7 +1018,10 @@ function Ticket({ item, onClose, onUpdate, onDeliveryPublished, layout = 'summar
     {releaseDialog && <ReleaseRequestDialog item={item} description={releaseDialog.description} onClose={() => {
       setReleaseDialog(undefined)
       statusActionTrigger.current?.focus({ preventScroll: true })
-    }} onReleased={onUpdate} onDeliveryPublished={onDeliveryPublished} />}
+    }} onReleased={updated => {
+      onUpdate(updated)
+      setHistoryAttempt(value => value + 1)
+    }} onDeliveryPublished={onDeliveryPublished} />}
   </>
 
   const title = `SF10 request ${item.ticket}`
@@ -1115,7 +1109,8 @@ export function Requests({ dashboard = false, initialQuery = '' }: { dashboard?:
   if (!dashboard) params.set('include_released', 'false')
   if (filter) params.set('status', filter)
   const path = `/requests?${params}`
-  const rows = result?.path === path ? result.rows : []
+  const cached = cachedStaffRead<RequestItem[]>(path)
+  const rows = result?.path === path ? result.rows : cached?.data ?? []
   const lookup = useRemote<RequestItem>(lookupId === null ? undefined : `/requests/${lookupId}`)
 
   useEffect(() => {
@@ -1128,7 +1123,7 @@ export function Requests({ dashboard = false, initialQuery = '' }: { dashboard?:
   useEffect(() => {
     if (pauseQueue) return
     const controller = new AbortController()
-    setLoading(true)
+    setLoading(!cachedStaffRead(path)?.fresh)
     setError('')
     const timer = window.setTimeout(async () => {
       try {
@@ -1140,7 +1135,7 @@ export function Requests({ dashboard = false, initialQuery = '' }: { dashboard?:
       } finally {
         if (!controller.signal.aborted) setLoading(false)
       }
-    }, query ? 250 : 0)
+    }, query && !cachedStaffRead(path)?.fresh ? 250 : 0)
     return () => {
       window.clearTimeout(timer)
       controller.abort()
@@ -1181,8 +1176,8 @@ export function Requests({ dashboard = false, initialQuery = '' }: { dashboard?:
   }
 
   const filtered = Boolean(query || filter)
-  const queueFeedback = (loading && !rows.length) ? <LoadingStatus>Loading requests…</LoadingStatus> : error ? (
-    <div className="notice error" role="alert">{error} <button className="button text" onClick={() => setRevision(value => value + 1)}>Retry</button></div>
+  const queueFeedback = (loading && !rows.length && !cached) ? <LoadingStatus>Loading requests…</LoadingStatus> : error ? (
+    <div className="notice error" role="alert">{error} <button className="button text" onClick={() => { refreshStaffRead(path); setRevision(value => value + 1) }}>Retry</button></div>
   ) : !rows.length ? (
     <div className="empty-state" role="status">
       <ClipboardList size={26} aria-hidden="true" />
@@ -1243,9 +1238,9 @@ export function Requests({ dashboard = false, initialQuery = '' }: { dashboard?:
         ))}
       </div>}
       {(page > 0 || rows.length > pageSize) && <div className="pagination">
-        <button className="button secondary" disabled={page === 0 || loading} onClick={() => { clearSelection(); setPage(value => value - 1) }}>Previous</button>
+        <button className="button secondary" disabled={page === 0 || (loading && !cached?.fresh)} onClick={() => { clearSelection(); setPage(value => value - 1) }}>Previous</button>
         <span>Page {page + 1}</span>
-        <button className="button secondary" disabled={rows.length <= pageSize || loading} onClick={() => { clearSelection(); setPage(value => value + 1) }}>Next</button>
+        <button className="button secondary" disabled={rows.length <= pageSize || (loading && !cached?.fresh)} onClick={() => { clearSelection(); setPage(value => value + 1) }}>Next</button>
       </div>}
       {adding && <RequestIntakeDialog onClose={() => setAdding(false)}
         onCreated={item => {

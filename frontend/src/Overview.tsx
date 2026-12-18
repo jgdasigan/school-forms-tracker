@@ -67,7 +67,7 @@ function AdviserClasses({ year, yearsLoading }: { year?: Year; yearsLoading: boo
   let content: ReactNode
   if (classes.error) {
     content = <p className="notice error" role="alert">{classes.error} <button type="button" className="button text" onClick={classes.refresh}>Retry</button></p>
-  } else if (yearsLoading || classes.busy) {
+  } else if (yearsLoading || (classes.busy && !classes.data)) {
     content = <LoadingStatus>{yearsLoading ? 'Loading academic years…' : 'Loading class sections…'}</LoadingStatus>
   } else if (classes.data?.length) {
     content = <ul className="dashboard-list">

@@ -8,6 +8,7 @@ import smartMark from './assets/smart-mark.svg'
 import { AskSmart } from './components/AskSmart'
 import { EntryLayout } from './components/EntryLayout'
 import { LoadingStatus } from './components/LoadingStatus'
+import { PasswordField } from './components/PasswordField'
 import { ThemeToggle } from './components/ThemeToggle'
 import { Overview } from './Overview'
 import type { Year } from './Records'
@@ -104,7 +105,7 @@ function EntryPanel({ view, onLogin, initialError }: EntryProps) {
           <p className="muted">Enter the credentials provided by the school administration.</p>
           <form className="login-form" onSubmit={login}>
             <label>Email address<input name="email" type="email" autoComplete="username" required /></label>
-            <label>Password<input name="password" type="password" autoComplete="current-password" maxLength={128} required /></label>
+            <PasswordField label="Password" name="password" autoComplete="current-password" maxLength={128} />
             {error && <p className="notice error" role="alert">{error}</p>}
             <button className="button primary" disabled={busy} aria-busy={busy}>{busy ? 'Signing in…' : 'Sign in'} <ArrowRight size={17} aria-hidden="true" /></button>
           </form>

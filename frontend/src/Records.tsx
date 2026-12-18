@@ -1802,13 +1802,20 @@ function StaffCreation({ formId, year, sections, refresh, action }: {
     const form = event.currentTarget
     const fields = new FormData(form)
     void action.run('creating staff', async () => {
-      const result = await api<{ invitation_sent: boolean; local_password: string | null }>('/staff/invitations', jsonBody('POST', {
+      const request = jsonBody('POST', {
         first_name: String(fields.get('first_name')).trim(),
         last_name: String(fields.get('last_name')).trim(),
         email: String(fields.get('email')).trim(),
         role,
         ...(role === 'adviser' && sectionId ? { section_id: Number(sectionId) } : {}),
-      }))
+      })
+      const result = await api<{ invitation_sent: boolean; local_password: string | null }>('/staff/invitations', request)
+        .catch((error: unknown) => {
+          if (error instanceof ApiError && error.status === 404) {
+            throw new Error('This SMART server does not have the staff invitation endpoint. Ask your administrator to check the API deployment.')
+          }
+          throw error
+        })
       form.reset()
       setRole('adviser')
       setSectionId('')

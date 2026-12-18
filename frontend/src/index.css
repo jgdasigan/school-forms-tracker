@@ -336,8 +336,37 @@ small { font-size: .79rem; }
 .intake-form { margin-top: 17px; }
 .login-form, .intake-form, .request-status-form { display: grid; gap: 12px; }
 .login-form label, .intake-form label, .request-status-form label, .request-delivery label, .release-confirmation-form label { display: grid; gap: 5px; font-size: .82rem; font-weight: 690; }
-.login-form label + label {
+.login-form > :is(label, .password-field) + :is(label, .password-field) {
   margin-top: 17px;
+}
+.login-form--new-password { margin-block-start: 1.5rem; }
+.login-form--new-password > :is(label, .password-field) + :is(label, .password-field) { margin-top: .25rem; }
+.password-field { display: grid; min-width: 0; gap: 5px; }
+.password-control { position: relative; }
+.password-control input { display: block; padding-inline-end: 2.45rem; }
+.password-control input::-ms-reveal { display: none; }
+.password-visibility {
+  position: absolute; inset-block: 0; inset-inline-end: .25rem; margin-block: auto;
+  display: grid; place-items: center; inline-size: 2rem; block-size: 2rem; padding: 0;
+  color: var(--muted); background: transparent; border: 0; border-radius: var(--radius-small);
+}
+.password-visibility:hover { color: var(--accent); background: var(--accent-soft); }
+.password-requirements { display: grid; gap: .25rem; color: var(--muted); font-size: .73rem; line-height: 1.35; }
+.password-requirements p:first-child { display: flex; align-items: center; gap: .25rem; font-weight: 650; }
+.password-requirements ul {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .15rem .5rem;
+  list-style: none; margin: 0; padding: 0;
+}
+.password-requirements li { display: flex; align-items: baseline; gap: .25rem; }
+.password-requirements li svg { align-self: start; margin-block-start: .075rem; }
+.password-requirements [data-met], .password-requirement-check { color: var(--mint-ink); }
+@media (prefers-reduced-motion: no-preference) {
+  .password-requirement-check { animation: password-requirement-check 170ms ease-out both; }
+}
+@keyframes password-requirement-check {
+  0% { opacity: 0; transform: scale(.8); }
+  65% { opacity: 1; transform: scale(1.09); }
+  100% { opacity: 1; transform: scale(1); }
 }
 .login-form .button, .intake-form .button { width: 100%; min-height: 41px; margin-top: 2px; }
 .login-form > .button {

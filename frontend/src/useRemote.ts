@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { api } from './api'
+import { ApiError, api, cachedStaffRead, refreshStaffRead } from './api'
 
 export type RemoteResource<T> = {
   data?: T
@@ -11,16 +11,21 @@ export type RemoteResource<T> = {
 export function useRemote<T>(path: string | undefined, revision = 0, fetchResource = api<T>): RemoteResource<T> {
   const [attempt, setAttempt] = useState(0)
   const [state, setState] = useState<Omit<RemoteResource<T>, 'refresh'> & { path?: string }>({ busy: false })
+  const cached = path && fetchResource === api ? cachedStaffRead<T>(path) : undefined
   useEffect(() => {
     if (!path) return
     const controller = new AbortController()
-    setState(previous => ({ path, data: previous.path === path ? previous.data : undefined, busy: true }))
+    const snapshot = fetchResource === api ? cachedStaffRead<T>(path) : undefined
+    setState(previous => ({
+      path, data: snapshot?.data ?? (previous.path === path ? previous.data : undefined), busy: !snapshot?.fresh,
+    }))
     fetchResource(path, { signal: controller.signal }).then(
       data => { if (!controller.signal.aborted) setState({ path, data, busy: false }) },
       error => {
         if (!controller.signal.aborted) {
           const message = error instanceof Error ? error.message : 'Something went wrong. Please try again.'
-          setState(previous => ({ ...previous, error: message, busy: false }))
+          const unavailable = error instanceof ApiError && [401, 403, 404].includes(error.status)
+          setState(previous => ({ ...previous, data: unavailable ? undefined : previous.data, error: message, busy: false }))
         }
       },
     )
@@ -28,7 +33,10 @@ export function useRemote<T>(path: string | undefined, revision = 0, fetchResour
   }, [path, revision, attempt, fetchResource])
 
   return {
-    ...(path && path === state.path ? state : { busy: Boolean(path) }),
-    refresh: () => setAttempt(value => value + 1),
+    ...(path && path === state.path ? state : { data: cached?.data, busy: Boolean(path && !cached?.fresh) }),
+    refresh: () => {
+      if (path && fetchResource === api) refreshStaffRead(path)
+      setAttempt(value => value + 1)
+    },
   }
 }

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { BookOpen, Check, ClipboardList, Clock3, Pencil, Plus, X } from 'lucide-react'
-import { api } from './api'
+import { api, cachedStaffRead, refreshStaffRead } from './api'
 import { CalendarAttachment } from './CalendarAttachment'
 import { FileDropzone, type FileUploadState } from './components/FileDropzone'
 import { LoadingStatus } from './components/LoadingStatus'
@@ -52,7 +52,10 @@ export function CalendarDetails({ title, subtitle, classDetails, description, pa
   modal?: boolean
   complete?: { done: boolean; status: TaskStatus; busy: boolean; error: string; toggle: () => void }
 }) {
-  const [lesson, setLesson] = useState<Lesson>()
+  const [lesson, setLesson] = useState(() => {
+    const cached = cachedStaffRead<Lesson>(path)
+    return cached?.fresh ? cached.data : undefined
+  })
   const [editing, setEditing] = useState<EditMode | null>(null)
   const [attempt, setAttempt] = useState(0)
   const [loadError, setLoadError] = useState('')
@@ -223,7 +226,11 @@ export function CalendarDetails({ title, subtitle, classDetails, description, pa
         {description && <p className="calendar-entry-note">{description}</p>}
         {complete?.error && <p className="planner-error" role="alert">{complete.error}</p>}
         {loadError && <div className="planner-error" role="alert">{loadError}
-          <button type="button" className="planner-text-button" onClick={() => { setLoadError(''); setAttempt(current => current + 1) }}>Try again</button>
+          <button type="button" className="planner-text-button" onClick={() => {
+            refreshStaffRead(path)
+            setLoadError('')
+            setAttempt(current => current + 1)
+          }}>Try again</button>
         </div>}
         {!lesson && !loadError && <LoadingStatus>Loading entry details…</LoadingStatus>}
         {lesson && <>

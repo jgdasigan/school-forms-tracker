@@ -63,6 +63,8 @@ Do not upload `backend/.env` to Amplify. On the SMART page, enter the Cognito us
 
 If sign-in doesn't open the dashboard, check the deployed API first. Visiting `/api/auth/me` without credentials should return `401`; a `404` means the workspace route hasn't been deployed. A `403` after sign-in usually means the user needs a SMART group assignment.
 
+If **Create an Adviser Account** shows **Not found**, verify that Amplify's `VITE_API_URL` points to the intended API Gateway stack. In PowerShell, run `curl.exe -i -X POST "<api-base-url>/api/staff/invitations"` without an authorization header. Expect `401`; this checks route registration without creating an account. If it returns `404`, rebuild the Lambda package with `python package_lambda.py` and plan/apply the current Terraform configuration from the deployed stack's state. An Amplify frontend redeploy alone does not publish this route. Then verify the signed-in flow with a staging adviser who can receive the invitation email.
+
 ## 3. Storage configuration
 
 - Lambda sets `SMART_RECORDS_TABLE` and `SMART_FILES_BUCKET`. The DynamoDB table has string `pk` and `sk` keys. School years use the `SCHOOL_YEARS` partition and a single `ACTIVE` item, so only one year is active at a time.

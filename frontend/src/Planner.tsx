@@ -4,7 +4,7 @@ import { LoadingStatus } from './components/LoadingStatus'
 import { Modal } from './components/Modal'
 import { Dropdown, MultiDropdown } from './components/Pickers'
 import { DatePicker, TimePicker } from './components/DateTimePickers'
-import { api } from './api'
+import { ApiError, api, cachedStaffRead, refreshStaffRead } from './api'
 import { TaskBoard, taskColumns, taskPriorities, taskStatus, type Task, type TaskStatus } from './TaskBoard'
 import { CalendarDetails } from './CalendarDetails'
 import './planner.css'
@@ -112,20 +112,26 @@ function usePlannerData<T>(path: string | null, revision = 0) {
         if (!request.signal.aborted) setResult({ path, revision, attempt, latest: { path, data } })
       })
       .catch(reason => {
+        const unavailable = reason instanceof ApiError && [401, 403, 404].includes(reason.status)
         if (!request.signal.aborted) setResult(previous => ({
-          path, revision, attempt, latest: previous?.latest, error: errorText(reason),
+          path, revision, attempt, latest: unavailable ? undefined : previous?.latest, error: errorText(reason),
         }))
       })
     return () => request.abort()
   }, [path, revision, attempt])
   const samePath = result?.path === path
   const settled = samePath && result.revision === revision && result.attempt === attempt
+  const cached = path ? cachedStaffRead<T>(path) : undefined
+  const latest = path && cached ? { path, data: cached.data } : result?.latest
   return {
-    data: result?.latest?.path === path ? result.latest.data : undefined,
-    latest: result?.latest,
+    data: latest?.path === path ? latest?.data : undefined,
+    latest,
     error: settled ? result.error : undefined,
-    loading: !!path && !settled,
-    retry: () => setAttempt(current => current + 1),
+    loading: !!path && !settled && !cached?.fresh,
+    retry: () => {
+      if (path) refreshStaffRead(path)
+      setAttempt(current => current + 1)
+    },
   }
 }
 

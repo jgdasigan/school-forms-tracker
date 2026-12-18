@@ -7,6 +7,7 @@ import {
 } from '../lib/cognito'
 import { EntryLayout } from './EntryLayout'
 import { LoadingStatus } from './LoadingStatus'
+import { PasswordField } from './PasswordField'
 
 type Status =
   | { phase: 'checking' }
@@ -133,7 +134,7 @@ export default function CognitoWorkspace({ children }: {
             <p className="muted">{changingPassword
               ? 'Replace the temporary password before you can sign in.'
               : 'Use your school email and password. If this is your first sign-in, use the temporary password from your invitation.'}</p>
-            <form key={status.phase} className="login-form" onSubmit={submit}>
+            <form key={status.phase} className={`login-form${changingPassword ? ' login-form--new-password' : ''}`} onSubmit={submit}>
               {status.phase === 'new-password'
                 ? status.attributes.map(attribute => (
                   <label key={attribute}>{attributeLabels[attribute]}
@@ -141,12 +142,9 @@ export default function CognitoWorkspace({ children }: {
                   </label>
                 ))
                 : <label>Email address<input name="email" type="email" autoComplete="username" required /></label>}
-              <label>{changingPassword ? 'New password' : 'Password'}
-                <input name="password" type="password" autoComplete={changingPassword ? 'new-password' : 'current-password'} maxLength={256} required />
-              </label>
-              {changingPassword && <label>Confirm new password
-                <input name="confirmPassword" type="password" autoComplete="new-password" maxLength={256} required />
-              </label>}
+              <PasswordField label={changingPassword ? 'New password' : 'Password'} name="password" maxLength={256}
+                autoComplete={changingPassword ? 'new-password' : 'current-password'} showRequirements={changingPassword} />
+              {changingPassword && <PasswordField label="Confirm new password" name="confirmPassword" autoComplete="new-password" maxLength={256} />}
               {message && <p className="notice error" role="alert">{message}</p>}
               <button className="button primary" disabled={busy}>
                 {busy ? 'Please wait…' : changingPassword ? 'Save password and sign in' : 'Sign in'} <ArrowRight size={17} aria-hidden="true" />

@@ -1,4 +1,5 @@
 import { sendMultipart, type UploadProgressHandler } from './fileUpload'
+import { clearReads, forgetRead, invalidateWrittenData, peekRead, readGroup, readThrough } from './lib/staffReadCache'
 
 export type User = { id: number | string; name: string; email: string; role: 'registrar' | 'adviser' }
 export type LoginResult = { token: string; user: User }
@@ -10,6 +11,20 @@ export const usesCognito = Boolean(
 const prefix = `${(import.meta.env.VITE_API_URL ?? '').replace(/\/+$/, '')}/api`
 const storageKey = 'rapid-staff-session'
 let token = readSession()
+let readSessionToken: string | null = null
+let sessionGeneration = 0
+
+export function clearStaffReadCache() {
+  sessionGeneration++
+  readSessionToken = null
+  clearReads()
+}
+
+export function cachedStaffRead<T>(path: string) {
+  if (readSessionToken) return peekRead<T>(path)
+}
+
+export const refreshStaffRead = forgetRead
 
 function readSession() {
   try { return sessionStorage.getItem(storageKey) } catch { return null }
@@ -20,6 +35,7 @@ export function hasSession() {
 }
 
 export function setSession(value: string | null) {
+  if (value !== token) clearStaffReadCache()
   token = value
   try {
     if (value) sessionStorage.setItem(storageKey, value)
@@ -120,21 +136,30 @@ function waitForRetry(delay: number, signal?: AbortSignal | null): Promise<void>
   })
 }
 
-async function request(path: string, options?: ApiOptions) {
-  const { onUploadProgress, ...init } = options ?? {}
-  const headers = new Headers(init.headers)
+async function authorize(path: string, options?: ApiOptions) {
+  const generation = sessionGeneration
+  const headers = new Headers(options?.headers)
   const publicRoute = path.startsWith('/public/') || path === '/health'
   const cognitoSession = usesCognito && !publicRoute && !headers.has('Authorization')
   let sessionToken = !usesCognito && !headers.has('Authorization') ? token : null
   if (cognitoSession) {
     const { loadCognitoAccessToken } = await import('./lib/cognito')
     sessionToken = await loadCognitoAccessToken()
+    options?.signal?.throwIfAborted()
+    if (generation !== sessionGeneration) throw new DOMException('Session changed.', 'AbortError')
     if (!sessionToken) {
+      clearStaffReadCache()
       window.dispatchEvent(new Event('rapid:session-expired'))
       throw new ApiError(401, 'Your session expired. Please sign in again.')
     }
   }
   if (sessionToken) headers.set('Authorization', `Bearer ${sessionToken}`)
+  return { headers, publicRoute, cognitoSession, sessionToken, generation }
+}
+
+async function request(path: string, options?: ApiOptions, access?: Awaited<ReturnType<typeof authorize>>) {
+  const { onUploadProgress, ...init } = options ?? {}
+  const { headers, publicRoute, cognitoSession, sessionToken, generation } = access ?? await authorize(path, options)
   let body = init.body
   const multipart = body instanceof FormData ? body : undefined
   const files = multipart ? [...multipart.values()].filter((value): value is File => typeof value !== 'string') : []
@@ -171,20 +196,48 @@ async function request(path: string, options?: ApiOptions) {
   if (!response.ok) {
     const payload = await response.json().catch(() => null)
     if (payload?.detail?.code === 'upload_unavailable') files.forEach(file => stagedFiles.delete(file))
-    if (response.status === 401 && (cognitoSession || (sessionToken && sessionToken === token && path !== '/auth/login'))) {
-      if (!cognitoSession) setSession(null)
+    if (response.status === 401 && generation === sessionGeneration &&
+      (cognitoSession || (sessionToken && sessionToken === token && path !== '/auth/login'))) {
+      forgetRead(path)
+      if (cognitoSession) clearStaffReadCache()
+      else setSession(null)
       window.dispatchEvent(new Event('rapid:session-expired'))
+    }
+    if ([403, 404].includes(response.status) && generation === sessionGeneration) forgetRead(path)
+    if (path === '/staff/invitations' && [409, 502].includes(response.status) && generation === sessionGeneration) {
+      // Cognito can create the account before section assignment or email delivery fails.
+      invalidateWrittenData(path)
     }
     const fallback = response.status === 429 ? 'SMART is receiving too many requests. Wait a moment and try again.'
       : response.status >= 500 ? 'SMART couldn’t confirm the request completed. Please try again.' : undefined
     throw new ApiError(response.status, payload?.detail ?? fallback)
   }
+  if (/^(POST|PUT|PATCH|DELETE)$/i.test(init.method ?? '') && generation === sessionGeneration) invalidateWrittenData(path)
   return response
 }
 
 export async function api<T>(path: string, options?: ApiOptions): Promise<T> {
-  const response = await request(path, options)
-  return response.status === 204 ? undefined as T : response.json() as Promise<T>
+  async function load(init?: ApiOptions, access?: Awaited<ReturnType<typeof authorize>>): Promise<T> {
+    const response = await request(path, init, access)
+    return response.status === 204 ? undefined as T : response.json() as Promise<T>
+  }
+  const method = options?.method?.toUpperCase() ?? 'GET'
+  if (method === 'GET' && readGroup(path) && Object.keys(options ?? {}).every(key => key === 'method' || key === 'signal')) {
+    options?.signal?.throwIfAborted()
+    const access = await authorize(path, options)
+    if (access.generation !== sessionGeneration) throw new DOMException('Session changed.', 'AbortError')
+    if (access.sessionToken) {
+      if (readSessionToken !== access.sessionToken) {
+        clearReads(false)
+        readSessionToken = access.sessionToken
+      }
+      const data = await readThrough(path, signal => load({ ...options, signal }, access), options?.signal)
+      if (access.generation !== sessionGeneration) throw new DOMException('Session changed.', 'AbortError')
+      return data
+    }
+    return load(options, access)
+  }
+  return load(options)
 }
 
 export async function apiBlob(path: string, options?: RequestInit): Promise<Blob> {
