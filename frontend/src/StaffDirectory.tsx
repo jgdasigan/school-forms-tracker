@@ -8,7 +8,7 @@ import { Dropdown } from './components/Pickers'
 import type { Year } from './Records'
 import { StaffAssignmentsDialog } from './StaffAssignmentsDialog'
 import { filterStaffDirectory, groupStaffSections, invitationSentMessage, type StaffDirectoryEntry } from './staffDirectoryData'
-import { useRemote } from './useRemote'
+import { useRemote, type RemoteResource } from './useRemote'
 import './records.css'
 
 const AdviserAccountDialog = lazy(() => import('./Records').then(module => ({ default: module.AdviserAccountDialog })))
@@ -46,8 +46,9 @@ function StaffAssignmentCells({ person }: { person: StaffDirectoryEntry }) {
   </>
 }
 
-export function StaffDirectory({ years, currentUserId }: { years: Year[]; currentUserId: User['id'] }) {
+export function StaffDirectory({ schoolYears, currentUserId }: { schoolYears: RemoteResource<Year[]>; currentUserId: User['id'] }) {
   const directory = useRemote<StaffDirectoryEntry[]>('/staff/directory')
+  const years = schoolYears.data ?? []
   const [query, setQuery] = useState('')
   const [grade, setGrade] = useState('all')
   const [selectedYearId, setSelectedYearId] = useState<number>()
@@ -93,6 +94,10 @@ export function StaffDirectory({ years, currentUserId }: { years: Year[]; curren
     {notice.success ? <CheckCircle2 size={18} aria-hidden="true" /> : <CircleAlert size={18} aria-hidden="true" />}
     <strong>{notice.message}</strong>
   </div>
+  const yearStatus = schoolYears.error ? <div className="rr-retry">
+    <p className="notice error" role="alert">{schoolYears.error}</p>
+    <button className="rr-button rr-button--secondary" type="button" onClick={schoolYears.refresh}>Retry</button>
+  </div> : schoolYears.busy && !schoolYears.data ? <LoadingStatus>Loading school years…</LoadingStatus> : null
 
   return <section className="rr-page" aria-labelledby="staff-directory-title">
     <div className="panel rr-panel">
@@ -181,10 +186,10 @@ export function StaffDirectory({ years, currentUserId }: { years: Year[]; curren
         {directory.data.length ? 'No advisers match these filters.' : 'No advisers accounts found.'}
       </p>}
       {addingAdviser && <Suspense fallback={<LoadingStatus>Loading account form…</LoadingStatus>}>
-        <AdviserAccountDialog years={years} preferredYearId={yearId} onClose={() => setAddingAdviser(false)}
+        <AdviserAccountDialog years={years} preferredYearId={yearId} yearStatus={yearStatus} onClose={() => setAddingAdviser(false)}
           onStaffChange={directory.refresh} />
       </Suspense>}
-      {assignmentTarget && <StaffAssignmentsDialog person={assignmentTarget} years={years} preferredYearId={yearId}
+      {assignmentTarget && <StaffAssignmentsDialog person={assignmentTarget} years={years} preferredYearId={yearId} yearStatus={yearStatus}
         onChange={directory.refresh} onClose={() => setAssignmentTarget(undefined)} />}
       {deleteTarget && <Modal title="Delete staff account?"
         description={`Delete ${deleteTarget.name} (${deleteTarget.email}) and remove their section assignments? Student records and audit history will be kept.`}

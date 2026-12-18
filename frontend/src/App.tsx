@@ -187,7 +187,7 @@ function StaffDesk({ user, view: requestedView, query, onLogout }: {
             {isRecordView(view) && <Records key={`${recordSelection?.yearId ?? ''}:${recordSelection?.sectionId ?? ''}`}
               user={user} view={view} schoolYears={schoolYears} preferredYearId={recordYearId} preferredSectionId={recordSelection?.sectionId} />}
             {view === 'form-templates' && <DepEdFormTemplates />}
-            {view === 'advisers' && user.role === 'registrar' && <StaffDirectory years={years} currentUserId={user.id} />}
+            {view === 'advisers' && user.role === 'registrar' && <StaffDirectory schoolYears={schoolYears} currentUserId={user.id} />}
             {view === 'releases' && <Requests key={query} initialQuery={query} />}
             {view === 'audit' && <ReleaseAudit />}
             {(view === 'calendar' || view === 'tasks') && <Planner view={view} />}

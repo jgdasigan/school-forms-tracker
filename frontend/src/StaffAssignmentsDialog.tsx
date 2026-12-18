@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { api } from './api'
 import { LoadingStatus } from './components/LoadingStatus'
 import { Modal } from './components/Modal'
@@ -25,8 +25,8 @@ function SectionDataStatus({ sectionId }: { sectionId: number }) {
   </small>
 }
 
-export function StaffAssignmentsDialog({ person, years, preferredYearId, onClose, onChange }: {
-  person: StaffDirectoryEntry; years: Year[]; preferredYearId?: number; onClose: () => void; onChange: () => void
+export function StaffAssignmentsDialog({ person, years, preferredYearId, yearStatus, onClose, onChange }: {
+  person: StaffDirectoryEntry; years: Year[]; preferredYearId?: number; yearStatus?: ReactNode; onClose: () => void; onChange: () => void
 }) {
   const [selectedYearId, setSelectedYearId] = useState(preferredYearId)
   const [edit, setEdit] = useState<AssignmentEdit>()
@@ -96,7 +96,7 @@ export function StaffAssignmentsDialog({ person, years, preferredYearId, onClose
           setSelectedYearId(Number(value))
           setNotice(undefined)
           resetEdit()
-        }} /> : <p className="rr-help">No school years are available.</p>}
+        }} /> : yearStatus ?? <p className="rr-setup-empty rr-help" role="status">No school years are available.</p>}
       {notice && <p className={`notice ${notice.success ? 'success' : 'error'}`} role={notice.success ? 'status' : 'alert'}>{notice.message}</p>}
       {sections.error && <div className="rr-retry">
         <p className="notice error" role="alert">{sections.error}</p>

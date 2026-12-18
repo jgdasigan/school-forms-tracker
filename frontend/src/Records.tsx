@@ -1887,19 +1887,19 @@ export function AdviserAccountDialog({ years, preferredYearId, yearStatus, onClo
                 { value: 'registrar', label: staffRoleLabels.registrar },
               ]} />
           </div>
-          <div className="rr-field-row">
-            {year && <Dropdown label="School year" value={year.id} animateSelection disabled={busy}
+          {year && <div className="rr-field-row">
+            <Dropdown label="School year" value={year.id} animateSelection disabled={busy}
               options={years.map(entry => ({ value: entry.id, label: entry.name }))}
               onChange={value => {
                 setYearId(Number(value))
                 setSectionId('')
-              }} />}
+              }} />
             {!sectionStatus && <Dropdown label="Grade level & section (optional)" value={assignment?.id ?? ''}
               disabled={busy || availableSections.length === 0} onChange={setSectionId}
               options={availableSections.length ? [{ value: '', label: 'Leave unassigned' }, ...sectionChoices(availableSections)] : []}
-              placeholder={year ? 'No unassigned sections' : 'No school year available'} />}
-          </div>
-          {sectionStatus}
+              placeholder="No unassigned sections" />}
+          </div>}
+          {sectionStatus || (!year && <p className="rr-setup-empty rr-help" role="status">No school years are available.</p>)}
         </form>
       </div>
     </Modal>
